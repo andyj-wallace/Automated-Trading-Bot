@@ -81,6 +81,8 @@ class ProtectiveStopMixin:
 
         replaced_old_stop = result is not None and result.broker_order_id in old_ids
         if result is None or result.status in ("REJECTED", "ERROR") or replaced_old_stop:
+            if self._readiness is not None:
+                self._readiness.stop_failed(trade_id, symbol)
             await publish_system_alert(
                 self._cache,
                 "PROTECTIVE_STOP_FAILED",

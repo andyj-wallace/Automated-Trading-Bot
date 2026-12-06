@@ -206,6 +206,7 @@ export interface TradingStatus {
   scheduler_last_cycle_at: string | null;
   open_trade_count: number;
   circuit_breaker_halted: boolean;
+  entries_blocked_reasons: string[];
   broker: BrokerConnection;
   growth_mode: GrowthModeStatus;
 }

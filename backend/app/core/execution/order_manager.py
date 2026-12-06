@@ -63,6 +63,7 @@ from app.core.execution.order_entry import OrderEntryMixin
 from app.core.execution.order_fills import FillSyncMixin
 from app.core.execution.order_records import OrderRecordsMixin
 from app.core.execution.order_stops import ProtectiveStopMixin
+from app.core.readiness import EntryReadiness
 from app.core.risk.calculator import RiskCalculator
 from app.core.risk.circuit_breaker import CircuitBreaker
 from app.core.risk.costs import CostModel
@@ -133,9 +134,11 @@ class OrderManager(
         account_type: str | None = None,
         cost_model: CostModel | None = None,
         is_paused: Callable[[], Awaitable[bool]] | None = None,
+        readiness: EntryReadiness | None = None,
     ) -> None:
         self._growth = growth
         self._is_paused = is_paused
+        self._readiness = readiness
         self._account_type = account_type  # None skips the settled-cash / day-trade checks
         self._cost_model = cost_model
         self._broker = broker
@@ -165,6 +168,16 @@ class OrderManager(
             and self._is_paused is not None
             and await self._is_paused()
         )
+
+    def entry_blocked_reason(self) -> str | None:
+        """Why every new entry, manual or strategy, is refused right now; None when allowed."""
+        if self._readiness is None:
+            return None
+        return "; ".join(self._readiness.blocked_reasons()) or None
+
+    @property
+    def protective_stops_enabled(self) -> bool:
+        return self._protective_stops
 
     def _entry_done(self) -> None:
         """Release one in-flight submit_order() count; wake waiters at zero."""
@@ -218,6 +231,8 @@ class OrderManager(
                         "TRADING_PAUSED: strategy entries are blocked while trading is paused",
                         request,
                     )
+                if blocked := self.entry_blocked_reason():
+                    raise RiskRejectionError(f"ENTRY_NOT_READY: {blocked}", request)
                 validation = await self._validate_entry(request)
                 if self._session_factory:
                     await self._create_pending(request, validation)
@@ -247,6 +262,10 @@ class OrderManager(
                 raise RiskRejectionError(
                     "TRADING_PAUSED: paused before the order was sent", request
                 )
+            if blocked := self.entry_blocked_reason():
+                if self._session_factory:
+                    await self._transition(request.trade_id, "CANCELLED")
+                raise RiskRejectionError(f"ENTRY_NOT_READY: {blocked} (before send)", request)
             broker_request, order_result, broker_error, state_unknown = (
                 await self._submit_entry(request)
             )

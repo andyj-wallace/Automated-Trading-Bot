@@ -92,7 +92,9 @@ class StrategyScheduler(SchedulerSubmitMixin, SchedulerPersistenceMixin, Schedul
         growth: GrowthPolicy | None = None,
         max_spread_bps: Decimal = Decimal("0"),
         min_avg_dollar_volume: Decimal = Decimal("0"),
+        entry_blocked: Callable[[], str | None] | None = None,
     ) -> None:
+        self._entry_blocked = entry_blocked
         self._capital_limit = capital_limit
         self._growth = growth
         self._growth_active: bool | None = None

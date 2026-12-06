@@ -362,6 +362,8 @@ class OrderCloseMixin:
         if closed is None:
             return False
 
+        if self._readiness is not None:
+            self._readiness.stop_ok(trade_id)
         await self._after_close(trade_id, exit_reason, closed, exit_price, pnl)
         return True
 

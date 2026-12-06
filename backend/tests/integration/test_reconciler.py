@@ -16,8 +16,9 @@ from sqlalchemy.orm import sessionmaker
 
 from app.brokers.mock.client import MockBroker
 from app.core.execution.order_manager import CloseOutcome, OrderManager
-from app.core.execution.reconciler import Reconciler
-from app.core.risk.manager import RiskManager, TradeRequest
+from app.core.execution.reconciler import Reconciler, ReconcileReport
+from app.core.readiness import EntryReadiness
+from app.core.risk.manager import RiskManager, RiskRejectionError, TradeRequest
 from app.db.models.trade import ExitReason, TradeDirection, TradeStatus
 from app.db.repositories.trade_repo import TradeRepo
 
@@ -190,6 +191,73 @@ async def test_stop_failure_alerts_and_trade_stays_open(broker, session_factory,
     trade = await _get(session_factory, req.trade_id)
     assert trade.status == TradeStatus.OPEN and trade.stop_order_id is None
     assert len(cache.alerts("PROTECTIVE_STOP_FAILED")) == 1
+
+
+def _readiness(clock) -> EntryReadiness:
+    readiness = EntryReadiness(timedelta(hours=1), clock=clock)
+    readiness.record_reconcile(ReconcileReport())
+    return readiness
+
+
+def _stops_fail(broker):
+    real = broker.place_order
+
+    async def flaky(order):
+        if order.order_type == "STP":
+            raise ConnectionError("down")
+        return await real(order)
+
+    broker.place_order = flaky
+    return real
+
+
+async def test_failed_stop_blocks_entries_until_the_reconciler_places_it(
+    broker, session_factory, cache, clock
+):
+    readiness = _readiness(clock)
+    manager = _manager(broker, session_factory, cache, readiness=readiness)
+    real = _stops_fail(broker)
+    req = _request()
+    await manager.submit_order(req)
+    assert readiness.blocked_reasons() == ["no broker stop for AAPL"]
+    with pytest.raises(RiskRejectionError, match="ENTRY_NOT_READY"):
+        await manager.submit_order(_request("MSFT"))
+
+    broker.place_order = real
+    clock.state["offset"] = timedelta(minutes=2)
+    report = await _reconciler(broker, session_factory, manager, cache, clock).run_once()
+    readiness.record_reconcile(report)
+
+    assert report.counts["stop_placed"] == 1
+    assert (await _get(session_factory, req.trade_id)).stop_order_id is not None
+    assert readiness.blocked_reasons() == []
+
+
+async def test_stop_that_keeps_failing_is_reported_missing(broker, session_factory, cache, clock):
+    readiness = _readiness(clock)
+    manager = _manager(broker, session_factory, cache, readiness=readiness)
+    _stops_fail(broker)
+    await manager.submit_order(_request())
+    clock.state["offset"] = timedelta(minutes=2)
+
+    report = await _reconciler(broker, session_factory, manager, cache, clock).run_once()
+    readiness.record_reconcile(report)
+
+    assert report.counts["stop_missing"] == 1
+    assert "unresolved reconciliation findings: stop_missing" in readiness.blocked_reasons()
+
+
+async def test_exit_works_while_entries_are_blocked(broker, session_factory, cache, clock):
+    readiness = _readiness(clock)
+    manager = _manager(broker, session_factory, cache, readiness=readiness)
+    _stops_fail(broker)
+    req = _request()
+    await manager.submit_order(req)
+    assert readiness.blocked_reasons() == ["no broker stop for AAPL"]
+
+    assert await manager.close_position(req.trade_id, "MANUAL") == CloseOutcome.CLOSED
+    assert (await _get(session_factory, req.trade_id)).status == TradeStatus.CLOSED
+    assert readiness.blocked_reasons() == []
 
 
 async def test_manual_close_cancels_stop_then_sells(broker, session_factory, cache):

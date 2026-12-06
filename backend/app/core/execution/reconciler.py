@@ -257,9 +257,15 @@ class Reconciler:
                 expected_quantity=str(open_qty),
             )
             report.add("quantity_mismatch")
-        if kind in (None, "EXCESS") and await self._order_manager.ensure_protective_stop(
-            trade.id, executions
-        ):
+        if kind not in (None, "EXCESS"):
+            return
+        if trade.stop_order_id is None:
+            # The stop placed after the fill failed; retry it here, since nothing else does.
+            if await self._order_manager.place_protective_stop(trade.id):
+                report.add("stop_placed")
+            elif self._order_manager.protective_stops_enabled:
+                report.add("stop_missing")
+        elif await self._order_manager.ensure_protective_stop(trade.id, executions):
             report.add("stop_replaced")
 
     async def _reconcile_closing(
