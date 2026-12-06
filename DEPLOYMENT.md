@@ -27,7 +27,7 @@ The stack (`docker-compose.prod.yml`): `ib-gateway` (paper), `db` (TimescaleDB),
 6. `scripts/bot.sh status` should show `Broker: connected`. Then check health and account consistency (section 5).
 7. Open the UI through a tunnel: `ssh -L 8080:localhost:8080 <host>` then http://localhost:8080 (basic-auth user/password from step 2).
 
-If the paper account has no US-equities data subscription (IB errors 354, 10089, 10167), set `IBKR_MARKET_DATA_TYPE=3` (delayed) in `.env.prod`. Paper only. Record the data mode with experiment results; freshly received delayed data is insufficient evidence of real-time execution behavior.
+If the paper account has no US-equities data subscription (IB errors 354, 10089, 10167), set `IBKR_MARKET_DATA_TYPE=3` (delayed) in `.env.prod`. Paper only: the backend refuses to start with `IBKR_TRADING_MODE=live` and any data type other than 1. With 3, new buys accept delayed quotes; with 1, a delayed or frozen quote blocks the buy (`QUOTE_DELAYED`). Record the data mode with experiment results; freshly received delayed data is insufficient evidence of real-time execution behavior.
 
 ## 2. The weekly IBKR Mobile approval
 

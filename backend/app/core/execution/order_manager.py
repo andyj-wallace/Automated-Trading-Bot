@@ -54,6 +54,7 @@ from app.brokers.base import OrderRequest as OrderRequest
 from app.core import market_calendar
 from app.core.events import envelope as envelope
 from app.core.events import publish_system_alert as publish_system_alert
+from app.core.execution.entry_inputs import EntryInputs, Quote
 from app.core.execution.order_close import (
     TRADE_EVENTS_CHANNEL as TRADE_EVENTS_CHANNEL,
 )
@@ -146,8 +147,10 @@ class OrderManager(
         holds_lock: Callable[[], Awaitable[bool]] | None = None,
         entry_halt: Callable[[], Awaitable[str | None]] | None = None,
         shared_reservations: bool = False,
+        entry_inputs: EntryInputs | None = None,
     ) -> None:
         self._growth = growth
+        self._entry_inputs = entry_inputs
         self._holds_lock = holds_lock
         self._entry_halt = entry_halt
         self._shared_reservations = shared_reservations
@@ -276,6 +279,7 @@ class OrderManager(
                     )
                 if blocked := await self.entry_blocked_reason():
                     raise RiskRejectionError(f"ENTRY_NOT_READY: {blocked}", request)
+                quote = await self._check_entry_inputs(request)
                 async with self._reservation():
                     validation = await self._validate_entry(request)
                     if self._session_factory:
@@ -288,7 +292,7 @@ class OrderManager(
             # ------------------------------------------------------------------
             # Step 3 — Pre-submission audit entry (must be written before broker)
             # ------------------------------------------------------------------
-            self._write_pre_submission(request, validation)
+            self._write_pre_submission(request, validation, quote)
 
             # ------------------------------------------------------------------
             # Step 4 — Transition to SUBMITTED immediately before broker call
@@ -406,6 +410,7 @@ class OrderManager(
     def _write_pre_submission(
         request: TradeRequest,
         validation: ValidationResult,
+        quote: Quote | None = None,
     ) -> None:
         """Write the mandatory pre-submission audit entry to audit.log."""
         audit_logger.info(
@@ -425,6 +430,7 @@ class OrderManager(
                 "account_balance_at_entry": str(validation.account_balance_at_entry),
                 "strategy_id": str(request.strategy_id) if request.strategy_id else None,
                 "risk_validation": "APPROVED",
+                **(quote.audit_fields() if quote else {}),
             },
         )
         trading_logger.info(

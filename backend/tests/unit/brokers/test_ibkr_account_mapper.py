@@ -5,8 +5,8 @@ from ib_async import AccountValue
 from app.brokers.ibkr.mapper import map_account_summary
 
 
-def _av(tag, value):
-    return AccountValue(account="DU1", tag=tag, value=value, currency="USD", modelCode="")
+def _av(tag, value, currency="USD", account="DU1"):
+    return AccountValue(account=account, tag=tag, value=value, currency=currency, modelCode="")
 
 
 def test_account_facts_are_mapped():
@@ -20,6 +20,24 @@ def test_unparseable_account_facts_are_none():
     summary = map_account_summary([_av("NetLiquidation", "100"), _av("SettledCash", "abc")])
     assert summary.settled_cash is None
     assert summary.day_trades_remaining is None
+
+
+def test_non_finite_account_facts_are_missing():
+    summary = map_account_summary([_av("NetLiquidation", "NaN"), _av("SettledCash", "Infinity")])
+    assert summary.net_liquidation == Decimal("0")
+    assert summary.settled_cash is None
+
+
+def test_usd_rows_win_and_other_currencies_and_accounts_are_ignored():
+    summary = map_account_summary([
+        _av("NetLiquidation", "100"),
+        _av("CashBalance", "70", currency="USD"),
+        _av("CashBalance", "999", currency="BASE"),
+        _av("CashBalance", "5", currency="EUR"),
+        _av("SettledCash", "1", account="DU2"),
+    ])
+    assert summary.cash_balance == Decimal("70")
+    assert summary.settled_cash is None
 
 
 def test_price_bar_wap_set_only_when_positive():

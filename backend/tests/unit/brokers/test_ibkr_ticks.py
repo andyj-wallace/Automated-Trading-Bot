@@ -21,9 +21,10 @@ def _client() -> IBKRClient:
     return IBKRClient(settings)
 
 
-def _ticker(last, close=100.0, bid=None, ask=None, symbol="AAPL"):
+def _ticker(last, close=100.0, bid=None, ask=None, symbol="AAPL", mode=1, last_at=None, delayed_at=None):
     return SimpleNamespace(
-        contract=SimpleNamespace(symbol=symbol), last=last, close=close, bid=bid, ask=ask
+        contract=SimpleNamespace(symbol=symbol), last=last, close=close, bid=bid, ask=ask,
+        marketDataType=mode, lastTimestamp=last_at, delayedLastTimestamp=delayed_at,
     )
 
 
@@ -73,6 +74,22 @@ async def test_valid_tick_emits_once_even_if_subscribed_thrice():
     assert update.bid is None
     assert update.day_change == Decimal("1.5")
     assert update.day_change_pct == Decimal("0.015")
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_mode", "uses_delayed_time"),
+    [(1, "live", False), (2, "frozen", False), (3, "delayed", True), (4, "delayed_frozen", True)],
+)
+async def test_tick_carries_data_mode_and_exchange_time(mode, expected_mode, uses_delayed_time):
+    client, rec = _client(), _Recorder()
+    client._price_callbacks.append(rec)
+    live_at = datetime(2026, 10, 19, 15, 0, tzinfo=UTC)
+    delayed_at = live_at - timedelta(minutes=15)
+    client._on_pending_tickers([_ticker(50.0, mode=mode, last_at=live_at, delayed_at=delayed_at)])
+    await _drain(client)
+    update = rec.updates[0]
+    assert update.data_mode == expected_mode
+    assert update.source_timestamp == (delayed_at if uses_delayed_time else live_at)
 
 
 async def test_close_is_never_used_as_price():

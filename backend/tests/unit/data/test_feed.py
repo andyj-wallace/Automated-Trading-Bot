@@ -220,6 +220,7 @@ async def test_price_tick_writes_key_with_price_and_timestamp(
     data = json.loads(await cache.get("price:AAPL"))
     assert data["price"] == "185.00"
     assert "timestamp" in data
+    assert data["data_mode"] == "live" and data["source_timestamp"] is not None
     assert feed.last_tick_at("aapl") is not None
 
 

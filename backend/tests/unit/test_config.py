@@ -21,6 +21,8 @@ def _base_env(monkeypatch):
         "ALPHA_VANTAGE_API_KEY",
         "DIVIDEND_REFRESH_DAILY_BUDGET",
         "DIVIDEND_SYMBOLS",
+        "IBKR_TRADING_MODE",
+        "IBKR_MARKET_DATA_TYPE",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -139,3 +141,18 @@ def test_misspelled_setting_error_hides_its_value():
     with pytest.raises(ValidationError) as exc:
         Settings(_env_file=None, alphavantage_api_key=_SENTINEL)
     assert not _leaks(str(exc.value))
+
+
+def test_delayed_data_allowed_for_entries_only_when_chosen():
+    assert _settings().entry_data_modes == frozenset({"live"})
+    assert Settings(_env_file=None, ibkr_market_data_type=3).entry_data_modes == frozenset(
+        {"live", "delayed"}
+    )
+    assert Settings(_env_file=None, ibkr_market_data_type=4).entry_data_modes == frozenset({"live"})
+
+
+def test_live_trading_refuses_delayed_data():
+    with pytest.raises(ValidationError, match="IBKR_MARKET_DATA_TYPE=1"):
+        Settings(_env_file=None, ibkr_trading_mode="live", ibkr_market_data_type=3)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, ibkr_market_data_type=7)

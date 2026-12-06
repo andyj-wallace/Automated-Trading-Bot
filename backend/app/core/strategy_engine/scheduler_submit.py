@@ -9,13 +9,16 @@ from decimal import Decimal
 from app.brokers.base import PriceBar
 from app.core import market_calendar
 from app.core.events import publish_system_alert
+from app.core.execution.entry_inputs import QUOTE_CODES, EntryInputError
 from app.core.risk.manager import RiskRejectionError, TradeRequest
 from app.core.strategy_engine.base import RiskParams, Signal
-from app.core.strategy_engine.indicators import avg_dollar_volume
 from app.db.models.trade import TradeStatus
 from app.monitoring.logger import trading_logger
 
 _RETRYABLE_SELL_OUTCOMES = ("EXIT_FAILED", "EXIT_MARKET_CLOSED", "EXIT_NOT_LEADER")
+# A buy refused for a reason that can clear the same day; the next cycle may claim it again.
+NOT_READY = "NOT_READY"
+_WAIT_CODES = QUOTE_CODES | {"ENTRY_NOT_READY"}
 
 
 class SchedulerSubmitMixin:
@@ -47,25 +50,28 @@ class SchedulerSubmitMixin:
                             f"StrategyScheduler: entries blocked ({blocked}), waiting")
             return None
 
-        if self._max_spread_bps > 0:
-            spread = await self._spread_bps(symbol)
-            if spread is not None and spread > self._max_spread_bps:
-                self._warn_once("wide_spread", symbol, market_calendar.trading_date(self._clock()),
-                                f"StrategyScheduler: spread {spread:.1f} bps above limit, waiting")
+        # The same quote checks OrderManager makes; failing them now waits instead of using the signal up.
+        if self._entry_inputs is not None:
+            try:
+                await self._entry_inputs.quote(symbol)
+            except EntryInputError as exc:
+                self._warn_once(f"entry_input:{exc.code}", symbol,
+                                market_calendar.trading_date(self._clock()),
+                                f"StrategyScheduler: {exc.reason}, waiting")
                 return None
 
         bar_date = bars[-1].timestamp.date()
-        signal_id = await self._claim_signal(strategy_id, symbol, bar_date, signal)
+        signal_id = await self._claim_signal(
+            strategy_id, symbol, bar_date, signal, reclaim_outcomes=(NOT_READY,)
+        )
         if signal_id is None:
             return None
 
-        if self._min_avg_dollar_volume > 0:
-            adv = avg_dollar_volume(bars, 20)
-            if adv < self._min_avg_dollar_volume:
-                await self._set_outcome(
-                    signal_id, "INELIGIBLE",
-                    detail=f"LOW_LIQUIDITY: 20-day average dollar volume {adv:.0f} < {self._min_avg_dollar_volume}",
-                )
+        if self._entry_inputs is not None:
+            try:
+                self._entry_inputs.liquidity(symbol, bars)
+            except EntryInputError as exc:
+                await self._set_outcome(signal_id, "INELIGIBLE", detail=exc.reason)
                 return None
         return signal_id
 
@@ -184,7 +190,9 @@ class SchedulerSubmitMixin:
         try:
             await self._order_manager.submit_order(request)
         except RiskRejectionError as exc:
-            await self._set_outcome(signal_id, "RISK_REJECTED", detail=exc.reason)
+            code = exc.reason.split(":", 1)[0]
+            outcome = NOT_READY if code in _WAIT_CODES else "RISK_REJECTED"
+            await self._set_outcome(signal_id, outcome, detail=exc.reason)
         except Exception as exc:
             trading_logger.warning(
                 "StrategyScheduler: order submission failed",

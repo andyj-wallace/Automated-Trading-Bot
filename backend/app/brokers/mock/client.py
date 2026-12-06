@@ -114,7 +114,14 @@ class MockBroker(BaseBroker):
         # simulate_price_tick() or the MarketDataFeed layer.
 
     async def simulate_price_tick(
-        self, ticker: str, price: Decimal, bid: Decimal | None = None, ask: Decimal | None = None
+        self,
+        ticker: str,
+        price: Decimal,
+        bid: Decimal | None = None,
+        ask: Decimal | None = None,
+        *,
+        data_mode: str = "live",
+        source_timestamp: datetime | None = None,
     ) -> None:
         """
         Test helper: push a synthetic PriceUpdate to all registered callbacks.
@@ -127,7 +134,9 @@ class MockBroker(BaseBroker):
             price=price,
             bid=bid,
             ask=ask,
-            timestamp=datetime.now(UTC),
+            timestamp=(now := datetime.now(UTC)),
+            source_timestamp=source_timestamp or now,
+            data_mode=data_mode,
         )
         for cb in self._price_callbacks:
             await cb(update)

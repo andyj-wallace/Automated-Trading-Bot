@@ -47,6 +47,7 @@ class TradingEngine:
         lock_renew_interval: float = 10.0,
         lock_retry_interval: float = 5.0,
     ) -> None:
+        from app.core.execution.entry_inputs import EntryInputs
         from app.core.execution.order_manager import OrderManager
         from app.core.execution.position_monitor import STOP_PERSIST_RETRY_SECONDS, PositionMonitor
         from app.core.execution.reconciler import Reconciler
@@ -85,6 +86,15 @@ class TradingEngine:
             clock=clock,
         )
         self.entry_readiness.block(LEADERSHIP, NO_LOCK)
+        self.entry_inputs = EntryInputs(
+            self.cache,
+            AsyncSessionFactory,
+            price_stale_seconds=settings.price_stale_seconds,
+            max_spread_bps=settings.max_spread_bps,
+            min_avg_dollar_volume=settings.min_avg_dollar_volume,
+            allowed_modes=settings.entry_data_modes,
+            clock=clock,
+        )
         self.order_manager = OrderManager(
             broker=self.broker,
             risk_manager=self.risk_manager,
@@ -101,6 +111,7 @@ class TradingEngine:
             holds_lock=self.holds_lock,
             entry_halt=lambda: self.trading_state.entry_halt(),
             shared_reservations=True,
+            entry_inputs=self.entry_inputs,
         )
         self.feed = MarketDataFeed(self.broker, self.cache, AsyncSessionFactory)
         self.position_monitor = PositionMonitor(
@@ -155,8 +166,7 @@ class TradingEngine:
             is_paused=self.trading_state.is_paused,
             capital_limit=settings.trading_capital_limit,
             growth=self.growth,
-            max_spread_bps=settings.max_spread_bps,
-            min_avg_dollar_volume=settings.min_avg_dollar_volume,
+            entry_inputs=self.entry_inputs,
             entry_blocked=self.order_manager.entry_blocked_reason,
         )
         self.risk_monitor = RiskMonitor(
@@ -278,24 +288,6 @@ class TradingEngine:
             self.entry_readiness.block(RECONCILE, "reconciliation failed")
             return
         self.entry_readiness.record_reconcile(report)
-
-    async def fresh_price(self, symbol: str) -> Decimal | None:
-        """Price from Redis price:{symbol} if no older than price_stale_seconds, else None."""
-        from datetime import UTC
-
-        try:
-            raw = await self.cache.get(f"price:{symbol.upper()}")
-            if not raw:
-                return None
-            payload = json.loads(raw)
-            stamp = datetime.fromisoformat(payload["timestamp"])
-            if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=UTC)
-            if (datetime.now(UTC) - stamp).total_seconds() > self.settings.price_stale_seconds:
-                return None
-            return Decimal(str(payload["price"]))
-        except Exception:
-            return None
 
     def market_open(self) -> bool:
         return self._is_market_open()

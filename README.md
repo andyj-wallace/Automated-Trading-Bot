@@ -71,9 +71,9 @@ Never set `IBKR_TRADING_MODE=live`. Live ports (4001 native, 4003 Docker) are ne
 ## How a trade happens
 
 ```
-Strategy signal → spread and liquidity checks → RiskManager → OrderManager → IBKR
-                                                                  │ filled
-PositionMonitor watches the price and closes the trade ◄──────────┘
+Strategy signal or manual buy → entry data checks → RiskManager → OrderManager → IBKR
+                                                                      │ filled
+PositionMonitor watches the price and closes the trade ◄──────────────┘
 Reconciler compares the bot's trades with IBKR's positions every 2 minutes
 ```
 
@@ -117,26 +117,30 @@ These apply to entries only. Nothing here can block or delay an exit.
 - **Circuit breaker:** a 3% daily realized loss (`DAILY_LOSS_LIMIT_PCT`) halts new entries for the day, and 5 losses in a row (`MAX_CONSECUTIVE_LOSSES`) stop that strategy until you re-enable it. Unrealized-loss and high-water-mark drawdown controls remain open work.
 - **Entry readiness:** every new entry, manual or automated, is refused with `ENTRY_NOT_READY` while a safety check is failing. These are: the circuit breaker's saved state could not be restored at startup (retried before each reconciliation; the breaker starts clean so exits still work); the last reconciliation failed, was skipped (for example, IBKR's positions could not be read) or is older than three reconcile intervals (6 minutes by default); the last reconciliation found a quantity mismatch, a close that needs manual help, missing exit fills, an order still live at close, or an open trade with no protective stop; a protective stop failed for an open trade; or this process does not hold the engine lock. Each reason clears by itself once a retry succeeds. Stops, targets, signal exits, manual closes, flatten and the reconciler keep working while entries are blocked. The strategy scheduler waits instead of using up a buy signal, so the buy can still happen that day once entries resume. The Home page shows "Not opening new trades" with the reasons. Shares the bot doesn't track (`UNMANAGED_POSITION`) do not block entries. If a reason doesn't clear, inspect broker orders and holdings before doing anything else.
 
-Other entry checks are still split between the scheduler, `RiskManager` and `OrderManager`. Missing bid/ask data can pass the scheduler's spread check, and manual entries do not use its spread/liquidity checks. Treat quantity mismatches as unresolved until checked against broker executions, positions and working orders; OPEN/CLOSED status and reconciliation summaries alone are insufficient. Health and connection status do not establish trading readiness. The shared fail-safe gateway in the architecture review is proposed behavior; its repair target blocks additional exposure while preserving risk-reducing actions.
+- **Entry data checks:** every new entry, manual or automated, needs a usable quote and recent daily history; a missing value is a rejection, never a pass. The quote needs a price, the time the bot received it and the exchange time of the last trade, both no older than `PRICE_STALE_SECONDS` (120 s by default). It must be live data. Delayed data (15-20 minutes behind) is accepted only when you chose it with `IBKR_MARKET_DATA_TYPE=3` (paper only; see DEPLOYMENT.md); its last trade may then be up to 20 minutes older. Frozen data never is. The exchange time may run up to 60 seconds ahead of the bot's clock, to allow for clock drift. With `MAX_SPREAD_BPS` above 0 (the default is 20, i.e. 0.20%) the quote also needs a bid and an ask no further apart than that. The symbol needs 20 completed daily bars up to the last session, averaging at least `MIN_AVG_DOLLAR_VOLUME` (price × shares traded, default $20M). Setting either of those two to 0 turns that check off. Rejection codes: `QUOTE_MISSING`, `QUOTE_STALE`, `QUOTE_DELAYED`, `QUOTE_INVALID` (for example a bid above the ask, or a time in the future), `SPREAD_TOO_WIDE`, `LIQUIDITY_UNKNOWN` (too few or out-of-date bars) and `LOW_LIQUIDITY`. The approved quote's price, bid/ask, both times and data mode go into the pre-submission entry in `logs/audit.log`. A strategy's buy price comes from its own earlier read of the same quote, which is checked only for receipt age, so the audited quote can differ slightly from the sized entry price.
+- **Account facts:** each entry reads the account from IBKR again and refuses with `ACCOUNT_FACT_MISSING` when a value it needs is missing instead of assuming a safe one. Net liquidation must be above 0. A cash account (`ACCOUNT_TYPE=cash`) needs IBKR's settled cash, and the order plus its fee must fit in it (`INSUFFICIENT_SETTLED_CASH`). A margin account needs day trades remaining (0 gives `NO_DAY_TRADES_LEFT`) and available funds, and the order plus fee must fit in those (`INSUFFICIENT_FUNDS`). Buys sent in the last 5 minutes are subtracted first, because IBKR updates account values only about every 3 minutes. Values reported in other currencies or for other accounts are ignored. IBKR doesn't report whether the account is cash or margin, so `ACCOUNT_TYPE` must match it.
+
+Treat quantity mismatches as unresolved until checked against broker executions, positions and working orders; OPEN/CLOSED status and reconciliation summaries alone are insufficient. Health and connection status do not establish trading readiness. The shared fail-safe gateway in the architecture review is proposed behavior; its repair target blocks additional exposure while preserving risk-reducing actions.
 
 ## Growth mode (small accounts)
 
 The product includes paper experiments with less than $100; this is an operating scenario, not a minimum balance or the growth-mode threshold. At very small balances, fees can cost more than a trade could reasonably earn. Growth mode adds restrictions while equity is under $2,000 (`GROWTH_MODE_EXIT_EQUITY`); it never loosens the rules above. IBKR Lite has no API access, so the bot pays IBKR Pro fees: **Fixed** $0.005/share, $1 minimum, or **Tiered** $0.0035/share, $0.35 minimum plus exchange fees, both capped at 1% of trade value (rates as of October 2026). Set yours in `COMMISSION_PLAN`.
 
-Automated entry checks, in order. Outcomes appear in `GET /api/v1/signals`; broker rejection can currently be mislabeled `SUBMITTED`, and manual creation can return HTTP 201 for a cancelled trade (see the roadmap).
+Entry checks, in order; manual and automated entries get the same decision. Automated outcomes appear in `GET /api/v1/signals`; broker rejection can currently be mislabeled `SUBMITTED`, and manual creation can return HTTP 201 for a cancelled trade (see the roadmap). A manual buy (`POST /trades`) answers 409 when the market is closed, the broker or account can't be read, net liquidation is missing or the quote fails these checks, 422 for rejections from the order checks (the same codes, including a quote that turned stale a moment later), and 503 from a process without the engine lock.
 
 | Check | Setting | Rejection |
 |-------|---------|-----------|
-| Available bid/ask spread at most 0.20%; missing spread currently passes | `MAX_SPREAD_BPS` | retried next cycle |
-| 20-day average dollar volume at least $20M | `MIN_AVG_DOLLAR_VOLUME` | `INELIGIBLE` |
+| Quote present, recent, live (or chosen delayed) data, bid/ask spread at most 0.20% | `PRICE_STALE_SECONDS`, `IBKR_MARKET_DATA_TYPE`, `MAX_SPREAD_BPS` | `QUOTE_*`, `SPREAD_TOO_WIDE`; the scheduler waits and retries next cycle (`NOT_READY` if the quote fails only after the signal was claimed) |
+| 20 recent daily bars averaging at least $20M a day | `MIN_AVG_DOLLAR_VOLUME` | `LIQUIDITY_UNKNOWN`, `LOW_LIQUIDITY`; the scheduler marks the signal `INELIGIBLE` |
 | No active trade in this symbol | | `SYMBOL_ALREADY_ACTIVE` |
 | Risk rules above | | `RISK_LIMIT_EXCEEDED` and similar |
 | Growth mode: symbol is one of 14 liquid ETFs | `GROWTH_UNIVERSE` | `GROWTH_SYMBOL_NOT_ALLOWED` |
 | Break-even win rate after fees at most 45% | `MAX_BREAKEVEN_WIN_RATE`, `SLIPPAGE_BPS` | `COSTS_TOO_HIGH` |
 | Position value within the account | | `NOTIONAL_LIMIT_EXCEEDED` |
 | Growth mode: at most 2 active trades | `GROWTH_MAX_OPEN_POSITIONS` | `GROWTH_MAX_POSITIONS` |
-| Cash account: order fits in reported settled cash, falling back to cash balance if missing | `ACCOUNT_TYPE=cash` | `INSUFFICIENT_SETTLED_CASH` |
-| Margin account: reported day trades remaining is not zero | `ACCOUNT_TYPE=margin` | `NO_DAY_TRADES_LEFT` |
+| Account values reported (net liquidation above 0; settled cash, or day trades and available funds) | | `ACCOUNT_FACT_MISSING` |
+| Cash account: order fits in reported settled cash | `ACCOUNT_TYPE=cash` | `INSUFFICIENT_SETTLED_CASH` |
+| Margin account: day trades remaining is not zero, order fits in available funds | `ACCOUNT_TYPE=margin` | `NO_DAY_TRADES_LEFT`, `INSUFFICIENT_FUNDS` |
 
 The margin check represents the current implementation. Confirm the broker/account's applicable margin regime before extending support; FINRA's replacement intraday-margin standards took effect June 4, 2026, with broker phase-in through October 20, 2027. See [FINRA Regulatory Notice 26-10](https://www.finra.org/rules-guidance/notices/26-10), checked November 13, 2026.
 

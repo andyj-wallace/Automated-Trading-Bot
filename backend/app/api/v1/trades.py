@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.schemas import ManualTradeIn, TradeOut, err, ok
 from app.core.engine import TradingEngine
+from app.core.execution.entry_inputs import EntryInputError
 from app.core.execution.order_manager import CloseOutcome
 from app.core.risk.calculator import RiskCalculator
 from app.core.risk.growth import effective_equity
@@ -115,12 +116,10 @@ async def create_manual_trade(
         return JSONResponse(
             status_code=409, content=err("MARKET_CLOSED", "Market is closed")
         )
-    price = await engine.fresh_price(symbol)
-    if price is None:
-        return JSONResponse(
-            status_code=409,
-            content=err("NO_FRESH_PRICE", f"No fresh price for {symbol}"),
-        )
+    try:
+        price = (await engine.entry_inputs.quote(symbol)).price
+    except EntryInputError as exc:
+        return JSONResponse(status_code=409, content=err(exc.code, exc.reason))
     if not engine.broker.is_connected():
         return JSONResponse(
             status_code=409, content=err("BROKER_DISCONNECTED", "Broker is not connected")
@@ -131,6 +130,11 @@ async def create_manual_trade(
         )
     except Exception as exc:
         return JSONResponse(status_code=409, content=err("BROKER_UNAVAILABLE", str(exc)))
+    if not (balance.is_finite() and balance > 0):
+        return JSONResponse(
+            status_code=409,
+            content=err("ACCOUNT_FACT_MISSING", f"IBKR reports net liquidation {balance}"),
+        )
 
     quantity = body.quantity
     if quantity is None:

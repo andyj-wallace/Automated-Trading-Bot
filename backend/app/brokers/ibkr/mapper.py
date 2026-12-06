@@ -33,22 +33,24 @@ _TAG_DAY_TRADES_REMAINING = "DayTradesRemaining"
 
 
 def _to_decimal(value: str | None) -> Decimal:
-    """Convert a string value to Decimal, returning 0 on failure."""
-    if not value:
-        return Decimal("0")
-    try:
-        return Decimal(str(value))
-    except InvalidOperation:
-        return Decimal("0")
+    """Convert a string value to Decimal, returning 0 when missing, unreadable or not finite."""
+    number = _optional_decimal(value)
+    return Decimal("0") if number is None else number
 
 
 def _optional_decimal(value: str | None) -> Decimal | None:
     if value in (None, ""):
         return None
     try:
-        return Decimal(str(value))
+        number = Decimal(str(value))
     except InvalidOperation:
         return None
+    return number if number.is_finite() else None
+
+
+# Which row wins when IBKR reports a tag more than once: USD over the base-currency
+# summary; any other currency is ignored because the bot trades only in USD.
+_CURRENCY_RANK = {"USD": 2, "BASE": 1, "": 1}
 
 
 def map_account_summary(account_values: list[AccountValue]) -> AccountSummary:
@@ -61,9 +63,14 @@ def map_account_summary(account_values: list[AccountValue]) -> AccountSummary:
     if not account_values:
         raise ValueError("Cannot map empty account_values list to AccountSummary")
 
-    # Build a tag → value lookup (last write wins for duplicate tags)
-    tag_map: dict[str, str] = {av.tag: av.value for av in account_values}
     account_id = account_values[0].account
+    tag_map: dict[str, str] = {}
+    ranks: dict[str, int] = {}
+    for av in account_values:
+        rank = _CURRENCY_RANK.get(av.currency)
+        if av.account != account_id or rank is None or rank < ranks.get(av.tag, 0):
+            continue
+        tag_map[av.tag], ranks[av.tag] = av.value, rank
 
     return AccountSummary(
         account_id=account_id,

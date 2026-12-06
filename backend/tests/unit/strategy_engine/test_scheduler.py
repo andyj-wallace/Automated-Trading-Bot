@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.brokers.base import PriceBar
+from app.core.execution.entry_inputs import EntryInputs
 from app.core.execution.order_close import CloseOutcome
 from app.core.market_calendar import ET
 from app.core.risk.growth import GrowthPolicy
@@ -21,6 +22,8 @@ from app.core.strategy_engine.scheduler import (
     StrategyScheduler,
 )
 from app.db.models.trade import TradeStatus
+from tests.unit.execution.test_entry_inputs import BAD_QUOTES
+from tests.unit.execution.test_entry_inputs import _inputs as _quote_inputs
 
 STRATEGY_ID = uuid.uuid4()
 MONDAY_11AM = datetime(2026, 10, 19, 11, 0, tzinfo=ET)
@@ -79,7 +82,10 @@ class FakeTradeRepo:
 
 def _price_json(price="150", age=0, bid=None, ask=None) -> str:
     stamp = datetime.now(UTC) - timedelta(seconds=age)
-    payload = {"price": price, "timestamp": stamp.isoformat()}
+    payload = {
+        "price": price, "timestamp": stamp.isoformat(), "source_timestamp": stamp.isoformat(),
+        "data_mode": "live",
+    }
     if bid is not None:
         payload.update(bid=bid, ask=ask)
     return json.dumps(payload)
@@ -129,6 +135,13 @@ def _buy_strategy(quantity=10):
     )
     strategy.calculate_position_size = AsyncMock(return_value=quantity)
     return strategy
+
+
+def _buy_signal():
+    return Signal(
+        symbol="AAPL", action="BUY", entry_price=Decimal("150"), stop_loss_price=Decimal("145"),
+        quantity=10, timestamp=datetime.now(UTC),
+    )
 
 
 def _sell_strategy():
@@ -404,22 +417,84 @@ async def test_three_consecutive_failed_cycles_publish_scheduler_failing():
 # --- growth mode: spread, liquidity, effective equity (I2) -----------------
 
 
+def _with_inputs(sched, **kwargs):
+    """Give sched the shared entry-input checks, reading its own fake cache."""
+    sched._entry_inputs = EntryInputs(
+        sched._cache, price_stale_seconds=120, clock=sched._clock, **kwargs
+    )
+    return sched
+
+
 @pytest.mark.parametrize(
     ("bid", "ask", "claimed"),
-    [("100.00", "100.50", False), ("100.00", "100.01", True), (None, None, True)],
+    [
+        ("100.00", "100.50", False),
+        ("100.00", "100.01", True),
+        (None, None, False),  # no bid/ask: unknown spread waits
+        ("100.01", "100.00", False),  # crossed quote
+    ],
 )
 async def test_spread_gate(bid, ask, claimed):
-    sched = _make(max_spread_bps=Decimal("20"))
+    sched = _with_inputs(_make(), max_spread_bps=Decimal("20"))
     sched._cache.get = AsyncMock(return_value=_price_json(bid=bid, ask=ask))
     await _run(sched, _buy_strategy())
     assert bool(sched._signals.claims) is claimed
 
 
-async def test_low_liquidity_is_ineligible():
-    sched = _make(min_avg_dollar_volume=Decimal(10**9))
+@pytest.mark.parametrize(("payload", "kwargs", "code"), [c[1:] for c in BAD_QUOTES],
+                         ids=[c[0] for c in BAD_QUOTES])
+async def test_every_bad_quote_waits_unclaimed(payload, kwargs, code):
+    sched = _make()
+    sched._entry_inputs = _quote_inputs(payload, **kwargs)
+    await sched._gate_and_claim(STRATEGY_ID, "AAPL", [_bar(FRIDAY)], _buy_signal(), False)
+    assert sched._signals.claims == []
+    assert any(k[0] == f"entry_input:{code}" for k in sched._warned)
+
+
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [
+        ("QUOTE_STALE: AAPL last trade 130s ago", "NOT_READY"),
+        ("SPREAD_TOO_WIDE: AAPL spread 25 bps", "NOT_READY"),
+        ("ENTRY_NOT_READY: reconciliation failed", "NOT_READY"),
+        ("LOW_LIQUIDITY: AAPL thin", "RISK_REJECTED"),
+        ("RISK_LIMIT_EXCEEDED: too big", "RISK_REJECTED"),
+    ],
+)
+async def test_refusal_after_the_claim_keeps_passing_conditions_retryable(reason, outcome):
+    sched = _make()
+    sched._order_manager.submit_order = AsyncMock(side_effect=RiskRejectionError(reason, None))
     await _run(sched, _buy_strategy())
-    assert sched._signals.outcomes[0][0] == "INELIGIBLE"
+    assert sched._signals.claims[0]["reclaim_outcomes"] == ("NOT_READY",)
+    assert sched._signals.outcomes[-1][:2] == (outcome, reason)
+
+
+async def test_delayed_quote_waits_unclaimed():
+    sched = _with_inputs(_make())
+    stamp = datetime.now(UTC).isoformat()
+    sched._cache.get = AsyncMock(return_value=json.dumps(
+        {"price": "150", "timestamp": stamp, "source_timestamp": stamp, "data_mode": "delayed"}
+    ))
+    await _run(sched, _buy_strategy())
+    assert sched._signals.claims == []
     sched._order_manager.submit_order.assert_not_awaited()
+
+
+async def test_low_liquidity_is_ineligible():
+    sched = _with_inputs(_make(), min_avg_dollar_volume=Decimal(10**9))
+    await _run(sched, _buy_strategy())
+    outcome, detail, _ = sched._signals.outcomes[0]
+    assert outcome == "INELIGIBLE" and detail.startswith("LIQUIDITY_UNKNOWN")  # 1 bar, needs 20
+    sched._order_manager.submit_order.assert_not_awaited()
+
+
+async def test_thin_volume_is_ineligible():
+    sched = _with_inputs(_make(), min_avg_dollar_volume=Decimal(10**9))
+    days = [FRIDAY - timedelta(days=i) for i in range(30)]
+    sched._fetch_db_bars = AsyncMock(return_value=[_bar(d) for d in sorted(days)])
+    await _run(sched, _buy_strategy())
+    outcome, detail, _ = sched._signals.outcomes[0]
+    assert outcome == "INELIGIBLE" and detail.startswith("LOW_LIQUIDITY")
 
 
 async def test_growth_mode_alert_only_on_change():
@@ -676,7 +751,9 @@ async def test_sell_ignores_trade_not_open():
 
 
 async def test_sell_skips_spread_and_liquidity_gates():
-    sched = _make(max_spread_bps=Decimal("20"), min_avg_dollar_volume=Decimal(10**9))
+    sched = _with_inputs(
+        _make(), max_spread_bps=Decimal("20"), min_avg_dollar_volume=Decimal(10**9)
+    )
     sched._cache.get = AsyncMock(return_value=_price_json(bid="100.00", ask="100.50"))
     sched._order_manager.close_position = AsyncMock(return_value=CloseOutcome.CLOSED)
     trade = _own_trade()
@@ -842,7 +919,7 @@ async def test_buy_claim_does_not_reclaim_failed_order():
     await _run(sched, strategy)
     sched._order_manager.submit_order.assert_awaited_once()
     assert [o[0] for o in rows.outcomes] == ["ORDER_FAILED"]
-    assert all(not c["reclaim_outcomes"] for c in rows.claims)
+    assert all(c["reclaim_outcomes"] == ("NOT_READY",) for c in rows.claims)  # not ORDER_FAILED
 
 
 # --- entry readiness ---------------------------------------------------------

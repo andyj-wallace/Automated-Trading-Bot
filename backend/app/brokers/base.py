@@ -96,7 +96,9 @@ class PriceUpdate(BaseModel):
     ask: Decimal | None = None
     day_change: Decimal | None = None
     day_change_pct: Decimal | None = None
-    timestamp: datetime
+    timestamp: datetime                      # when the bot received the tick
+    source_timestamp: datetime | None = None  # exchange time of the last trade
+    data_mode: str | None = None             # "live", "frozen", "delayed" or "delayed_frozen"
 
 
 class PriceBar(BaseModel):

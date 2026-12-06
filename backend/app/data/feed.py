@@ -137,6 +137,10 @@ class MarketDataFeed:
                         "bid": str(update.bid) if update.bid is not None else None,
                         "ask": str(update.ask) if update.ask is not None else None,
                         "timestamp": update.timestamp.isoformat(),
+                        "source_timestamp": (
+                            update.source_timestamp.isoformat() if update.source_timestamp else None
+                        ),
+                        "data_mode": update.data_mode,
                     }
                 ),
             )

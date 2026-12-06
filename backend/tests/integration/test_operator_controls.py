@@ -5,13 +5,16 @@ from __future__ import annotations
 from decimal import Decimal
 
 import httpx
+import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 
 from app.api.v1 import system, trades, trading
+from app.core.execution.entry_inputs import EntryInputError
 from app.db.models.trade import ExitReason, TradeStatus
 from app.db.repositories.symbol_repo import SymbolRepo
 from app.db.repositories.trade_repo import TradeRepo
+from tests.integration.entry_data import quote_payload, seed_daily_bars
 from tests.integration.test_engine_wiring import _poll, trading_engine  # noqa: F401
 
 
@@ -28,7 +31,10 @@ async def api(trading_engine):  # noqa: F811
             await repo.create("TSLA")
         await s.commit()
     await eng.feed.sync()
-    await eng.broker.simulate_price_tick("TSLA", Decimal("200"))
+    await seed_daily_bars(eng, "TSLA")
+    await eng.broker.simulate_price_tick(
+        "TSLA", Decimal("200"), bid=Decimal("199.99"), ask=Decimal("200.01")
+    )
     assert await _poll(lambda: _price_ready(eng))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
@@ -36,7 +42,10 @@ async def api(trading_engine):  # noqa: F811
 
 
 async def _price_ready(eng):
-    return await eng.fresh_price("TSLA")
+    try:
+        return await eng.entry_inputs.quote("TSLA")
+    except EntryInputError:
+        return None
 
 
 async def test_manual_order_close_and_status(api):
@@ -116,3 +125,19 @@ async def test_daily_summary_writes_snapshot_and_counts_opened(api):
             )
         ).scalar_one()
     assert count >= 1
+
+
+async def test_manual_order_goes_through_the_shared_entry_checks(api):
+    client, eng, _ = api
+    body = {"symbol": "TSLA", "stop_loss_price": "195", "quantity": 10}
+
+    await eng.cache.set("price:TSLA", quote_payload(Decimal("200"), mode="frozen"))
+    resp = await client.post("/api/v1/trades", json=body)
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "QUOTE_DELAYED"
+
+    if eng.settings.min_avg_dollar_volume <= 0:
+        pytest.skip("MIN_AVG_DOLLAR_VOLUME is 0 in this environment")
+    await seed_daily_bars(eng, "TSLA", count=5)
+    await eng.cache.set("price:TSLA", quote_payload(Decimal("200")))
+    resp = await client.post("/api/v1/trades", json=body)
+    assert resp.status_code == 422 and resp.json()["error"]["code"] == "LIQUIDITY_UNKNOWN"
