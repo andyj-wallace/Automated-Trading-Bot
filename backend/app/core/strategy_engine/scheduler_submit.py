@@ -15,7 +15,7 @@ from app.core.strategy_engine.indicators import avg_dollar_volume
 from app.db.models.trade import TradeStatus
 from app.monitoring.logger import trading_logger
 
-_RETRYABLE_SELL_OUTCOMES = ("EXIT_FAILED", "EXIT_MARKET_CLOSED")
+_RETRYABLE_SELL_OUTCOMES = ("EXIT_FAILED", "EXIT_MARKET_CLOSED", "EXIT_NOT_LEADER")
 
 
 class SchedulerSubmitMixin:
@@ -42,7 +42,7 @@ class SchedulerSubmitMixin:
             return None
 
         # Wait rather than claim: a claimed signal is used up for the day.
-        if self._entry_blocked is not None and (blocked := self._entry_blocked()):
+        if self._entry_blocked is not None and (blocked := await self._entry_blocked()):
             self._warn_once("entries_blocked", symbol, market_calendar.trading_date(self._clock()),
                             f"StrategyScheduler: entries blocked ({blocked}), waiting")
             return None

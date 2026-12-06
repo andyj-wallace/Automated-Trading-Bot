@@ -21,6 +21,7 @@ class CloseOutcome(str, Enum):
     FAILED = "FAILED"  # trade stays CLOSING; the reconciler retries
     NOT_OPEN = "NOT_OPEN"
     MARKET_CLOSED = "MARKET_CLOSED"
+    NOT_LEADER = "NOT_LEADER"  # this process does not hold the engine lock; nothing changed
 
 
 class OrderCloseMixin:
@@ -52,6 +53,8 @@ class OrderCloseMixin:
         async with self._trade_lock(trade_id):
             if not self._is_market_open():
                 return CloseOutcome.MARKET_CLOSED
+            if not await self.may_mutate_broker():
+                return CloseOutcome.NOT_LEADER
 
             async with self._session_factory() as session:
                 trade = await TradeRepo(session).begin_close(

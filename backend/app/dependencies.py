@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
@@ -99,4 +99,13 @@ def get_engine(request: Request) -> TradingEngine:
     engine = getattr(request.app.state, "engine", None)
     if engine is None or not engine.started:
         raise HTTPException(status_code=503, detail="Trading engine is not running")
+    return engine
+
+
+def get_leader_engine(engine: TradingEngine = Depends(get_engine)) -> TradingEngine:
+    """Return the running TradingEngine if it holds the engine lock, else raise 503."""
+    if not engine.is_leader:
+        raise HTTPException(
+            status_code=503, detail="This process does not hold the engine lock"
+        )
     return engine
