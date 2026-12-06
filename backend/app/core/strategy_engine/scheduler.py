@@ -34,6 +34,7 @@ from decimal import Decimal
 from app.brokers.base import BaseBroker, PriceBar
 from app.core import market_calendar
 from app.core.events import publish_system_alert
+from app.core.execution.entry_inputs import EntryInputs
 from app.core.risk.growth import GrowthPolicy, effective_equity
 from app.core.risk.manager import RiskManager
 from app.core.risk.manager import RiskRejectionError as RiskRejectionError
@@ -90,16 +91,14 @@ class StrategyScheduler(SchedulerSubmitMixin, SchedulerPersistenceMixin, Schedul
         trade_repo_factory=None,
         capital_limit: Decimal | None = None,
         growth: GrowthPolicy | None = None,
-        max_spread_bps: Decimal = Decimal("0"),
-        min_avg_dollar_volume: Decimal = Decimal("0"),
+        entry_inputs: EntryInputs | None = None,
         entry_blocked: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         self._entry_blocked = entry_blocked
         self._capital_limit = capital_limit
         self._growth = growth
         self._growth_active: bool | None = None
-        self._max_spread_bps = max_spread_bps
-        self._min_avg_dollar_volume = min_avg_dollar_volume
+        self._entry_inputs = entry_inputs
         self._registry = registry
         self._broker = broker
         self._risk_manager = risk_manager

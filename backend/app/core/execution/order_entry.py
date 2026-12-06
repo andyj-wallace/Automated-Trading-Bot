@@ -11,6 +11,7 @@ from decimal import Decimal
 
 from app.brokers.base import OrderRequest, OrderResult
 from app.core.events import publish_system_alert
+from app.core.execution.entry_inputs import EntryInputError, Quote
 from app.core.risk.manager import RiskRejectionError, TradeRequest, ValidationResult
 from app.monitoring.logger import error_logger, risk_logger, trading_logger
 
@@ -20,6 +21,14 @@ NOT_LEADER = "NOT_LEADER: this process does not hold the engine lock"
 class OrderEntryMixin:
     """Entry-path methods mixed into OrderManager."""
 
+    async def _check_entry_inputs(self, request: TradeRequest) -> Quote | None:
+        """Reject the entry when its quote or daily bars are missing, stale, delayed or invalid."""
+        if self._entry_inputs is None:
+            return None
+        try:
+            return await self._entry_inputs.check(request.symbol)
+        except EntryInputError as exc:
+            self._reject_entry(request, exc.code, exc.detail)
 
     async def _validate_entry(self, request: TradeRequest) -> ValidationResult:
         """Run the duplicate-symbol, risk, notional, growth and account-rule checks."""

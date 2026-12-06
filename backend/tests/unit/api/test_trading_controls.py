@@ -12,11 +12,14 @@ from fastapi.testclient import TestClient
 
 from app.api.v1 import signals, symbols, trades, trading
 from app.brokers.base import BrokerConnectionInfo, OrderResult
+from app.core.execution.entry_inputs import EntryInputError
 from app.core.execution.order_manager import CloseOutcome
 from app.core.risk.growth import GrowthPolicy
 from app.core.risk.manager import RiskRejectionError
 from app.core.trading_state import TradingState
 from app.dependencies import get_db, get_engine
+from tests.unit.execution.test_entry_inputs import BAD_QUOTES
+from tests.unit.execution.test_entry_inputs import _inputs as _quote_inputs
 
 NOW = datetime(2026, 10, 19, 15, 0, tzinfo=UTC)
 
@@ -82,7 +85,9 @@ def env(monkeypatch):
         is_leader=True,
         market_open=lambda: True,
         in_eval_window=lambda: False,
-        fresh_price=AsyncMock(return_value=Decimal("150")),
+        entry_inputs=SimpleNamespace(
+            quote=AsyncMock(return_value=SimpleNamespace(price=Decimal("150")))
+        ),
     )
     order_manager.cancel_order = engine.broker.cancel_order
     app = FastAPI()
@@ -264,9 +269,29 @@ def test_manual_order_market_closed_and_no_price_are_409(env):
     env.engine.market_open = lambda: False
     assert _manual(env).status_code == 409
     env.engine.market_open = lambda: True
-    env.engine.fresh_price.return_value = None
+    env.engine.entry_inputs.quote.side_effect = EntryInputError("QUOTE_STALE", "AAPL 300s old")
     resp = _manual(env)
-    assert resp.status_code == 409 and resp.json()["error"]["code"] == "NO_FRESH_PRICE"
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "QUOTE_STALE"
+    env.engine.order_manager.submit_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("payload", "kwargs", "code"), [c[1:] for c in BAD_QUOTES],
+                         ids=[c[0] for c in BAD_QUOTES])
+def test_manual_order_refuses_every_bad_quote_with_its_code(env, payload, kwargs, code):
+    env.engine.entry_inputs = _quote_inputs(payload, **kwargs)
+    resp = _manual(env)
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == code
+    env.engine.order_manager.submit_order.assert_not_awaited()
+
+
+@pytest.mark.parametrize("net_liq", ["0", "NaN"])
+def test_manual_order_without_account_equity_is_409(env, net_liq):
+    env.engine.broker.get_account_summary.return_value = SimpleNamespace(
+        net_liquidation=Decimal(net_liq)
+    )
+    resp = _manual(env)
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "ACCOUNT_FACT_MISSING"
+    env.engine.order_manager.submit_order.assert_not_awaited()
 
 
 def test_manual_order_broker_disconnected_is_409(env):

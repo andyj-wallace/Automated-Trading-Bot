@@ -22,6 +22,7 @@ from app.data.cache import RedisCache
 from app.db.models.trade import TradeStatus
 from app.db.repositories.trade_repo import TradeRepo
 from app.dependencies import _build_broker, _build_cache, _build_circuit_breaker
+from tests.integration.entry_data import seed_entry_data
 
 
 @pytest_asyncio.fixture
@@ -178,6 +179,7 @@ def _manual_request() -> TradeRequest:
 async def test_a_leader_whose_lease_was_taken_changes_nothing_at_the_broker(cache):
     async with _started(lock_renew_interval=3600) as (eng,):
         assert eng.is_leader
+        await seed_entry_data(eng, "AAPL")
         await cache.set(LOCK_KEY, "someone-else", ttl=30)
         place = eng.broker.place_order = AsyncMock(wraps=eng.broker.place_order)
         cancel = eng.broker.cancel_order = AsyncMock(wraps=eng.broker.cancel_order)
@@ -223,6 +225,7 @@ async def test_a_follower_is_blocked_from_entries_and_broker_changes(cache):
 
 async def test_halt_blocks_manual_entries_until_cleared(cache):
     async with _started() as (eng,):
+        await seed_entry_data(eng, "AAPL")
         await eng.trading_state.halt_entries("testing")
         with pytest.raises(RiskRejectionError, match="emergency halt: testing"):
             await eng.order_manager.submit_order(_manual_request())

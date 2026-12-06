@@ -13,6 +13,9 @@ from app.core.tasks import spawn
 # Re-emit an unchanged price after this many seconds so the Redis price key stays fresh.
 _REEMIT_SECONDS = 5
 
+# IB reqMarketDataType codes as reported on each ticker.
+DATA_MODES = {1: "live", 2: "frozen", 3: "delayed", 4: "delayed_frozen"}
+
 
 def _positive_decimal(value: float | None) -> Decimal | None:
     """Convert a tick value to Decimal; None for missing, NaN, infinite or non-positive."""
@@ -68,6 +71,8 @@ class IBKRMarketDataMixin:
                 continue
             self._last_emitted[symbol] = (price, now)
             prev_close = _positive_decimal(ticker.close)
+            mode = DATA_MODES.get(ticker.marketDataType)
+            delayed = mode in ("delayed", "delayed_frozen")
             update = PriceUpdate(
                 ticker=symbol,
                 price=price,
@@ -76,6 +81,8 @@ class IBKRMarketDataMixin:
                 day_change=(price - prev_close) if prev_close else None,
                 day_change_pct=((price - prev_close) / prev_close) if prev_close else None,
                 timestamp=now,
+                source_timestamp=ticker.delayedLastTimestamp if delayed else ticker.lastTimestamp,
+                data_mode=mode,
             )
             for cb in list(self._price_callbacks):
                 spawn(cb(update), name=f"tick-{symbol}", registry=self._tasks)

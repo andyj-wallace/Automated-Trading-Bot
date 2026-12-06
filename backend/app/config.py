@@ -3,7 +3,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -154,6 +154,24 @@ class Settings(BaseSettings):
             except ValueError:
                 pass
         return value
+
+    @field_validator("ibkr_market_data_type")
+    @classmethod
+    def _check_market_data_type(cls, value: int) -> int:
+        if value not in (1, 2, 3, 4):
+            raise ValueError("ibkr_market_data_type must be 1 (live), 2, 3 (delayed) or 4")
+        return value
+
+    @model_validator(mode="after")
+    def _live_needs_live_data(self) -> "Settings":
+        if self.ibkr_trading_mode == "live" and self.ibkr_market_data_type != 1:
+            raise ValueError("IBKR_TRADING_MODE=live needs IBKR_MARKET_DATA_TYPE=1 (live data)")
+        return self
+
+    @property
+    def entry_data_modes(self) -> frozenset[str]:
+        """Quote data modes a new entry may use; delayed only when delayed data was chosen."""
+        return frozenset({"live", "delayed"} if self.ibkr_market_data_type == 3 else {"live"})
 
     @property
     def is_development(self) -> bool:

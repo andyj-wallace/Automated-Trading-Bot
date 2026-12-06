@@ -44,21 +44,34 @@ class OrderRecordsMixin:
             await session.commit()
 
     async def _check_account_rules(self, request: TradeRequest, active_trades: list) -> None:
-        """Cash accounts pay only with settled cash; margin accounts keep a day trade in reserve."""
+        """Cash accounts pay only with settled cash; margin accounts need funds and a spare day trade."""
         from app.db.models.trade import TradeStatus
 
         try:
             summary = await self._broker.get_account_summary()
         except Exception as exc:
             self._reject_entry(request, "ACCOUNT_UNAVAILABLE", f"could not read the account: {exc}")
-        if self._account_type == "margin":
+        if not (summary.net_liquidation.is_finite() and summary.net_liquidation > 0):
+            self._reject_entry(
+                request, "ACCOUNT_FACT_MISSING",
+                f"IBKR reports net liquidation {summary.net_liquidation}",
+            )
+        margin = self._account_type == "margin"
+        if margin:
+            if summary.day_trades_remaining is None:
+                self._reject_entry(
+                    request, "ACCOUNT_FACT_MISSING", "IBKR did not report day trades remaining"
+                )
             if summary.day_trades_remaining == 0:  # -1 means unlimited
                 self._reject_entry(
                     request, "NO_DAY_TRADES_LEFT",
                     "IBKR reports 0 day trades left; a same-day stop-out would flag the account",
                 )
-            return
-        settled = summary.settled_cash if summary.settled_cash is not None else summary.cash_balance
+            funds, label = summary.available_funds, "available funds"
+        else:
+            funds, label = summary.settled_cash, "settled cash"
+        if funds is None or not funds.is_finite():
+            self._reject_entry(request, "ACCOUNT_FACT_MISSING", f"IBKR did not report {label}")
         # IBKR refreshes account values about every 3 minutes, so reserve orders it may not have counted yet.
         cutoff = datetime.now(UTC) - timedelta(minutes=5)
         reserved = sum(
@@ -71,10 +84,10 @@ class OrderRecordsMixin:
         )
         fee = self._cost_model.commission(request.quantity, request.entry_price) if self._cost_model else Decimal("0")
         needed = request.quantity * request.entry_price + fee
-        if needed > settled - reserved:
+        if needed > funds - reserved:
             self._reject_entry(
-                request, "INSUFFICIENT_SETTLED_CASH",
-                f"needs {needed:.2f}; settled cash {settled:.2f} minus {reserved:.2f} reserved",
+                request, "INSUFFICIENT_FUNDS" if margin else "INSUFFICIENT_SETTLED_CASH",
+                f"needs {needed:.2f}; {label} {funds:.2f} minus {reserved:.2f} reserved",
             )
 
     @staticmethod

@@ -106,3 +106,27 @@ async def test_unreadable_account_rejects_entry():
     broker.get_account_summary = AsyncMock(side_effect=RuntimeError("down"))
     with pytest.raises(RiskRejectionError, match="ACCOUNT_UNAVAILABLE"):
         await om.submit_order(_order())
+
+
+@pytest.mark.parametrize(
+    ("account_type", "summary", "code"),
+    [
+        ("cash", {"settled_cash": None, "cash_balance": D("100000")}, "ACCOUNT_FACT_MISSING"),
+        ("cash", {"net_liquidation": D("0")}, "ACCOUNT_FACT_MISSING"),
+        ("margin", {"day_trades_remaining": None}, "ACCOUNT_FACT_MISSING"),
+        ("margin", {"available_funds": None}, "ACCOUNT_FACT_MISSING"),
+        ("margin", {"available_funds": D("40")}, "INSUFFICIENT_FUNDS"),
+    ],
+    ids=["no-settled-cash", "no-equity", "no-day-trades-fact", "no-funds-fact", "margin-short-funds"],
+)
+async def test_missing_or_short_account_facts_reject(account_type, summary, code):
+    om, broker = await _om(account_type=account_type, **summary)
+    broker.place_order = AsyncMock(wraps=broker.place_order)
+    with pytest.raises(RiskRejectionError, match=code):
+        await om.submit_order(_order())
+    broker.place_order.assert_not_awaited()
+
+
+async def test_margin_account_with_funds_passes():
+    om, _ = await _om(account_type="margin", available_funds=D("200"), day_trades_remaining=3)
+    await om.submit_order(_order())

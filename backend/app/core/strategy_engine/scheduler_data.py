@@ -14,18 +14,6 @@ _HISTORY_LOOKBACK_DAYS = 365  # 1 year of daily bars
 class SchedulerDataMixin:
     """Market data helpers for StrategyScheduler: prices, spreads and DB or intraday bars."""
 
-    async def _spread_bps(self, symbol: str) -> Decimal | None:
-        """Bid/ask spread in basis points from the price key; None when no usable quote is cached."""
-        try:
-            raw = await self._cache.get(f"price:{symbol}")
-            payload = json.loads(raw) if raw else {}
-            bid, ask = Decimal(str(payload["bid"])), Decimal(str(payload["ask"]))
-        except (KeyError, TypeError, ValueError, ArithmeticError):
-            return None
-        if bid <= 0 or ask < bid:
-            return None
-        return (ask - bid) / ((ask + bid) / 2) * Decimal("10000")
-
     # ------------------------------------------------------------------
     # Internal: data helpers
     # ------------------------------------------------------------------

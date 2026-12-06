@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from app.brokers.mock.client import MockBroker
 from app.core.execution.order_manager import OrderManager
 from app.core.risk.manager import RiskManager, RiskRejectionError, TradeRequest
-from app.core.strategy_engine.scheduler_submit import _RETRYABLE_SELL_OUTCOMES
+from app.core.strategy_engine.scheduler_submit import _RETRYABLE_SELL_OUTCOMES, NOT_READY
 from app.db.models.trade import TradeDirection, TradeStatus
 from app.db.repositories.signal_repo import SignalRepo
 from app.db.repositories.strategy_repo import StrategyRepo
@@ -221,3 +221,16 @@ async def test_concurrent_reclaims_yield_one_claim(session_factory):
     results = await asyncio.gather(*(_reclaim(session_factory, key) for _ in range(2)))
 
     assert results.count(signal_id) == 1 and results.count(None) == 1
+
+
+@pytest.mark.parametrize(("outcome", "reclaimed"), [("NOT_READY", True), ("RISK_REJECTED", False)])
+async def test_buy_refused_for_a_passing_condition_is_reclaimed(session_factory, outcome, reclaimed):
+    async with session_factory() as s:
+        strategy = await StrategyRepo(s).create(name="buy-reclaim", type="moving_average")
+        await s.commit()
+    key = dict(strategy_id=strategy.id, symbol="AAPL", bar_date=date(2026, 10, 16), action="BUY")
+    signal_id = await _reclaim(session_factory, key, reclaim_outcomes=(NOT_READY,))
+    await _set_outcome(session_factory, signal_id, outcome, None)
+
+    again = await _reclaim(session_factory, key, reclaim_outcomes=(NOT_READY,))
+    assert (again == signal_id) is reclaimed

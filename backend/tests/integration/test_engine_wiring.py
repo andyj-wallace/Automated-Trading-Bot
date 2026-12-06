@@ -11,14 +11,13 @@ import contextlib
 import json
 import os
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
-from app.brokers.base import PriceBar
 from app.config import Settings
 from app.core.execution.reconciler import ReconcileReport
 from app.core.market_calendar import ET
@@ -27,12 +26,12 @@ from app.core.strategy_engine.base import BaseStrategy, MarketData, RiskParams, 
 from app.core.strategy_engine.registry import registry
 from app.data.cache import RedisCache
 from app.db.models.trade import ExitReason, TradeStatus
-from app.db.repositories.ohlcv_repo import OHLCVRepo
 from app.db.repositories.signal_repo import SignalRepo
 from app.db.repositories.strategy_repo import StrategyRepo
 from app.db.repositories.symbol_repo import SymbolRepo
 from app.db.repositories.trade_repo import TradeRepo
 from app.dependencies import _build_broker, _build_cache, _build_circuit_breaker
+from tests.integration.entry_data import quote_payload, seed_daily_bars, seed_entry_data
 
 FIXED_NOW = datetime(2026, 10, 19, 11, 0, tzinfo=ET)  # Monday, inside the 09:45-15:45 window
 
@@ -103,6 +102,7 @@ async def test_stop_loss_closes_trade_from_broker_tick(trading_engine):
     await asyncio.sleep(0.3)
     try:
         await broker.simulate_price_tick("TSLA", Decimal("200"))
+        await seed_entry_data(eng, "TSLA")
         request = TradeRequest(
             trade_id=uuid.uuid4(),
             symbol="TSLA",
@@ -174,18 +174,8 @@ async def test_signal_opens_exactly_one_trade(trading_engine):
     eng, session_factory = trading_engine
     registry.register("test_always_buy", _AlwaysBuy)
     try:
-        yesterday = date(2026, 10, 16)
-        bars = [
-            PriceBar(
-                timestamp=datetime.combine(yesterday - timedelta(days=i), datetime.min.time(), UTC),
-                open=Decimal("199"), high=Decimal("201"), low=Decimal("198"),
-                close=Decimal("200"), volume=1_000_000,  # clears MIN_AVG_DOLLAR_VOLUME
-            )
-            for i in range(5)
-        ]
+        await seed_daily_bars(eng, "NVDA")
         async with session_factory() as s:
-            await OHLCVRepo(s).delete_symbol("NVDA")
-            await OHLCVRepo(s).upsert_bars("NVDA", bars)
             strategy = await StrategyRepo(s).create(
                 name="always-buy", type="test_always_buy",
                 config={"symbols": ["NVDA"]}, is_enabled=True,
@@ -193,10 +183,7 @@ async def test_signal_opens_exactly_one_trade(trading_engine):
             await s.commit()
 
         await eng.broker.simulate_price_tick("NVDA", Decimal("200"))
-        await eng.cache.set(
-            "price:NVDA",
-            json.dumps({"price": "200", "timestamp": datetime.now(UTC).isoformat()}),
-        )
+        await eng.cache.set("price:NVDA", quote_payload(Decimal("200")))
 
         for _ in range(3):
             await eng.scheduler._run_cycle()
@@ -235,6 +222,7 @@ async def test_auto_kill_and_halt_are_durable_and_alerted(trading_engine):
         await s.commit()
 
     eng.broker.last_prices["AAPL"] = Decimal("200")
+    await seed_entry_data(eng, "AAPL")
     request = TradeRequest(
         trade_id=uuid.uuid4(), symbol="AAPL", direction="BUY", quantity=Decimal("10"),
         entry_price=Decimal("200"), stop_loss_price=Decimal("195"),
