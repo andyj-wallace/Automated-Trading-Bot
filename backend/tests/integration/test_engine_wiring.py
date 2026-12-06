@@ -14,13 +14,15 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
 from app.brokers.base import PriceBar
 from app.config import Settings
+from app.core.execution.reconciler import ReconcileReport
 from app.core.market_calendar import ET
-from app.core.risk.manager import TradeRequest
+from app.core.risk.manager import RiskRejectionError, TradeRequest
 from app.core.strategy_engine.base import BaseStrategy, MarketData, RiskParams, Signal
 from app.core.strategy_engine.registry import registry
 from app.data.cache import RedisCache
@@ -196,6 +198,8 @@ async def test_signal_opens_exactly_one_trade(trading_engine):
 
         for _ in range(3):
             await eng.scheduler._run_cycle()
+        # The background scheduler's first cycle may have placed the order: wait for it to finish.
+        assert await eng.order_manager.wait_for_entries_idle(5)
 
         async with session_factory() as s:
             trades = [t for t in await TradeRepo(s).list() if t.symbol == "NVDA"]
@@ -272,3 +276,63 @@ async def test_restart_rebuilds_todays_halt_from_the_database(trading_engine):
 
     assert eng.circuit_breaker.is_halted(now=FIXED_NOW) is True
     assert eng.circuit_breaker.is_halted(now=FIXED_NOW + timedelta(days=1)) is False
+
+
+def _manual_request() -> TradeRequest:
+    return TradeRequest(
+        trade_id=uuid.uuid4(), symbol="AAPL", direction="BUY", quantity=Decimal("1"),
+        entry_price=Decimal("200"), stop_loss_price=Decimal("195"),
+        account_balance=Decimal("100000"),
+    )
+
+
+async def test_failed_breaker_recovery_blocks_entries_until_a_retry_succeeds(trading_engine):
+    eng, _ = trading_engine
+    readiness = eng.entry_readiness
+    assert readiness.blocked_reasons() == []
+
+    await eng._stop_trading_parts()
+    assert readiness.blocked_reasons() == ["this process does not hold the engine lock"]
+
+    eng.rehydrate_circuit_breaker = _fails = _AsyncRaise(RuntimeError("database down"))
+    await eng._start_trading_parts()
+    assert _fails.calls == 1
+    assert readiness.blocked_reasons() == ["circuit breaker state not restored"]
+    with pytest.raises(RiskRejectionError, match="ENTRY_NOT_READY"):
+        await eng.order_manager.submit_order(_manual_request())
+
+    eng.rehydrate_circuit_breaker = _AsyncRaise(None)
+    await eng._reconcile()
+    assert readiness.blocked_reasons() == []
+
+
+async def test_failed_reconciliation_blocks_entries_until_one_succeeds(trading_engine):
+    eng, _ = trading_engine
+    real = eng.reconciler.run_once
+
+    eng.reconciler.run_once = _AsyncRaise(RuntimeError("broker read failed"))
+    await eng._reconcile()
+    assert eng.entry_readiness.blocked_reasons() == ["reconciliation failed"]
+
+    eng.reconciler.run_once = _AsyncRaise(None, ReconcileReport(skipped="positions unavailable"))
+    await eng._reconcile()
+    assert eng.entry_readiness.blocked_reasons() == [
+        "reconciliation skipped: positions unavailable"
+    ]
+
+    eng.reconciler.run_once = real
+    await eng._reconcile()
+    assert eng.entry_readiness.blocked_reasons() == []
+
+
+class _AsyncRaise:
+    """Async stand-in that raises `exc` when set, else returns `result`; counts calls."""
+
+    def __init__(self, exc: Exception | None, result=None) -> None:
+        self.exc, self.result, self.calls = exc, result, 0
+
+    async def __call__(self, *args, **kwargs):
+        self.calls += 1
+        if self.exc is not None:
+            raise self.exc
+        return self.result

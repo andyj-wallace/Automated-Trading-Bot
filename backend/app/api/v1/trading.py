@@ -56,6 +56,7 @@ async def trading_status(
                 "scheduler_last_cycle_at": last_cycle.isoformat() if last_cycle else None,
                 "open_trade_count": len(open_trades),
                 "circuit_breaker_halted": engine.circuit_breaker.is_halted(),
+                "entries_blocked_reasons": engine.entry_readiness.blocked_reasons(),
                 "growth_mode": growth_mode,
             }
         )

@@ -41,6 +41,12 @@ class SchedulerSubmitMixin:
             )
             return None
 
+        # Wait rather than claim: a claimed signal is used up for the day.
+        if self._entry_blocked is not None and (blocked := self._entry_blocked()):
+            self._warn_once("entries_blocked", symbol, market_calendar.trading_date(self._clock()),
+                            f"StrategyScheduler: entries blocked ({blocked}), waiting")
+            return None
+
         if self._max_spread_bps > 0:
             spread = await self._spread_bps(symbol)
             if spread is not None and spread > self._max_spread_bps:

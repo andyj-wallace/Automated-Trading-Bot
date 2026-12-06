@@ -64,6 +64,7 @@ def env(monkeypatch):
         order_manager=order_manager,
         scheduler=SimpleNamespace(last_cycle_at=NOW),
         circuit_breaker=SimpleNamespace(is_halted=lambda: False),
+        entry_readiness=SimpleNamespace(blocked_reasons=lambda: []),
         broker=SimpleNamespace(
             is_connected=lambda: True,
             connection_info=lambda: BrokerConnectionInfo(state="connected"),
@@ -115,6 +116,7 @@ def test_status_shape(env):
         "broker_connected": True, "engine_lock_held": True,
         "scheduler_last_cycle_at": NOW.isoformat(), "open_trade_count": 1,
         "circuit_breaker_halted": False,
+        "entries_blocked_reasons": [],
         "broker": {
             "state": "connected", "down_since": None, "last_connected_at": None,
             "last_error": None, "hint": None,

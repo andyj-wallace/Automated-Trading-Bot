@@ -13,6 +13,8 @@ function summarize(s: TradingStatus): { headline: string; detail: string; dot: s
     return { headline: "Not trading", detail: "The bot can't reach your broker. It will reconnect on its own.", dot: "bg-red-500" };
   if (s.circuit_breaker_halted)
     return { headline: "Stopped for today", detail: "The daily loss limit was hit, so the bot stops to protect your money. It resumes tomorrow.", dot: "bg-red-500" };
+  if (s.entries_blocked_reasons.length > 0)
+    return { headline: "Not opening new trades", detail: `A safety check failed (${s.entries_blocked_reasons.join("; ")}). Open trades are still managed and can be closed. New trades resume once it clears.`, dot: "bg-amber-500" };
   if (s.paused)
     return { headline: "Paused", detail: "The bot won't open new trades until you resume.", dot: "bg-amber-500" };
   if (!s.market_open)

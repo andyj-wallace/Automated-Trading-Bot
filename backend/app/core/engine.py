@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from app.brokers.ibkr.client import LiveTradingGuardError
@@ -17,12 +17,16 @@ from app.core.events import RISK_UPDATES, SYSTEM_ALERTS, TRADE_EVENTS, publish_s
 from app.core.jobs.bar_refresh import BarRefreshJob
 from app.core.jobs.daily_summary import DailySummaryJob
 from app.core.jobs.dividend_refresh import DividendRefreshJob
+from app.core.readiness import CIRCUIT_BREAKER, LEADERSHIP, RECONCILE, EntryReadiness
 from app.core.risk.costs import CostModel
 from app.core.risk.growth import GrowthPolicy, effective_equity
 from app.core.tasks import PeriodicTask, spawn, supervised_subscribe
 from app.core.trading_state import TradingState
 from app.data.alpha_vantage import AlphaVantageClient
 from app.monitoring.logger import error_logger, system_logger
+
+# Entries stop when no reconciliation has succeeded for this many reconcile intervals.
+STALE_RECONCILE_INTERVALS = 3
 
 
 class TradingEngine:
@@ -74,6 +78,10 @@ class TradingEngine:
             max_breakeven_win_rate=settings.max_breakeven_win_rate,
             growth=self.growth,
         )
+        self.entry_readiness = EntryReadiness(
+            timedelta(seconds=STALE_RECONCILE_INTERVALS * settings.reconcile_interval_seconds),
+            clock=clock,
+        )
         self.order_manager = OrderManager(
             broker=self.broker,
             risk_manager=self.risk_manager,
@@ -86,6 +94,7 @@ class TradingEngine:
             account_type=settings.account_type,
             cost_model=self.cost_model,
             is_paused=lambda: self.trading_state.is_paused(),
+            readiness=self.entry_readiness,
         )
         self.feed = MarketDataFeed(self.broker, self.cache, AsyncSessionFactory)
         self.position_monitor = PositionMonitor(
@@ -110,7 +119,7 @@ class TradingEngine:
             is_market_open=is_market_open,
         )
         self._reconciler_task = PeriodicTask(
-            "reconciler", settings.reconcile_interval_seconds, self.reconciler.run_once
+            "reconciler", settings.reconcile_interval_seconds, self._reconcile
         )
         if hasattr(self.broker, "add_reconnect_listener"):
             self.broker.add_reconnect_listener(self._on_broker_reconnected)
@@ -142,6 +151,7 @@ class TradingEngine:
             growth=self.growth,
             max_spread_bps=settings.max_spread_bps,
             min_avg_dollar_volume=settings.min_avg_dollar_volume,
+            entry_blocked=self.order_manager.entry_blocked_reason,
         )
         self.risk_monitor = RiskMonitor(
             config=RiskMonitorConfig(max_aggregate_risk_pct=settings.max_portfolio_risk_pct),
@@ -245,7 +255,23 @@ class TradingEngine:
 
     async def _on_broker_reconnected(self) -> None:
         if self._leader:
-            await self.reconciler.run_once()
+            await self._reconcile()
+
+    async def _reconcile(self) -> None:
+        """Retry circuit-breaker recovery if needed, reconcile, and record both in entry readiness."""
+        if self.entry_readiness.has(CIRCUIT_BREAKER):
+            try:
+                await self.rehydrate_circuit_breaker()
+                self.entry_readiness.clear(CIRCUIT_BREAKER)
+            except Exception:
+                system_logger.exception("Circuit breaker rehydrate failed; new entries stay blocked")
+        try:
+            report = await self.reconciler.run_once()
+        except Exception:
+            system_logger.exception("Reconcile failed; new entries stay blocked until one succeeds")
+            self.entry_readiness.block(RECONCILE, "reconciliation failed")
+            return
+        self.entry_readiness.record_reconcile(report)
 
     async def fresh_price(self, symbol: str) -> Decimal | None:
         """Price from Redis price:{symbol} if no older than price_stale_seconds, else None."""
@@ -292,14 +318,10 @@ class TradingEngine:
 
     async def _start_trading_parts(self) -> None:
         """Everything that places or closes orders; runs only while we hold the lock."""
-        try:
-            await self.rehydrate_circuit_breaker()
-        except Exception:
-            system_logger.exception("Circuit breaker rehydrate failed, starting with a clean breaker")
-        try:
-            await self.reconciler.run_once()
-        except Exception:
-            system_logger.exception("Initial reconcile failed, periodic run will retry")
+        self.entry_readiness.clear(LEADERSHIP)
+        # A failed restore leaves a clean breaker (exits still work) and keeps entries blocked.
+        self.entry_readiness.block(CIRCUIT_BREAKER, "circuit breaker state not restored")
+        await self._reconcile()
         await self.position_monitor.start()
         self._bar_refresh_task.start()
         self._reconciler_task.start()
@@ -309,6 +331,7 @@ class TradingEngine:
         system_logger.info("Trading loops started (engine lock held)")
 
     async def _stop_trading_parts(self) -> None:
+        self.entry_readiness.block(LEADERSHIP, "this process does not hold the engine lock")
         await self._reconciler_task.stop()
         await self.scheduler.stop()
         await self.position_monitor.stop()

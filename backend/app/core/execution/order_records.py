@@ -110,6 +110,8 @@ class OrderRecordsMixin:
         async with self._session_factory() as session:
             await TradeRepo(session).set_stop_order(trade_id, order_id, stop_price)
             await session.commit()
+        if self._readiness is not None:
+            self._readiness.stop_ok(trade_id)
 
     async def _record_entry_order(self, trade_id: uuid.UUID, order_id: str) -> None:
         from app.db.repositories.trade_repo import TradeRepo

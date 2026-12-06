@@ -839,3 +839,22 @@ async def test_buy_claim_does_not_reclaim_failed_order():
     sched._order_manager.submit_order.assert_awaited_once()
     assert [o[0] for o in rows.outcomes] == ["ORDER_FAILED"]
     assert all(not c["reclaim_outcomes"] for c in rows.claims)
+
+
+# --- entry readiness ---------------------------------------------------------
+
+
+async def test_blocked_entries_leave_the_buy_signal_unclaimed():
+    sched = _make(entry_blocked=lambda: "reconciliation failed")
+    await _run(sched, _buy_strategy())
+    sched._order_manager.submit_order.assert_not_awaited()
+    assert sched._signals.claims == []
+    assert ("entries_blocked", "AAPL", date(2026, 10, 19)) in sched._warned
+
+
+async def test_blocked_entries_still_run_signal_exits():
+    sched = _make(entry_blocked=lambda: "reconciliation failed")
+    sched._order_manager.close_position = AsyncMock(return_value=CloseOutcome.CLOSED)
+    trade = _own_trade()
+    await _run(sched, _sell_strategy())
+    sched._order_manager.close_position.assert_awaited_once_with(trade.id, "SIGNAL_EXIT")
