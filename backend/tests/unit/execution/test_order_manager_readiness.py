@@ -62,7 +62,7 @@ async def test_ready_entry_proceeds(broker: MockBroker) -> None:
     _, result = await manager.submit_order(_request())
 
     assert result.status == "FILLED"
-    assert manager.entry_blocked_reason() is None
+    assert await manager.entry_blocked_reason() is None
 
 
 async def test_no_readiness_keeps_todays_behavior(broker: MockBroker) -> None:
@@ -98,9 +98,9 @@ async def test_block_arriving_before_the_broker_call_cancels(broker: MockBroker)
     assert manager._entries_in_flight == 0
 
 
-def test_several_reasons_are_joined() -> None:
+async def test_several_reasons_are_joined() -> None:
     manager = OrderManager(
         AsyncMock(), RiskManager(), readiness=FakeReadiness(["a", "b"])
     )
 
-    assert manager.entry_blocked_reason() == "a; b"
+    assert await manager.entry_blocked_reason() == "a; b"

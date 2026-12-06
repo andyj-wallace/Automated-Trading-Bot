@@ -785,7 +785,9 @@ async def test_sell_failed_exit_left_closing_goes_to_reconciler():
     assert _system_alerts(sched) == []
 
 
-@pytest.mark.parametrize("first", [CloseOutcome.MARKET_CLOSED, CloseOutcome.FAILED])
+@pytest.mark.parametrize(
+    "first", [CloseOutcome.MARKET_CLOSED, CloseOutcome.FAILED, CloseOutcome.NOT_LEADER]
+)
 async def test_sell_deferred_or_failed_exit_is_retried_next_run(first):
     sched = _make()
     rows = _with_rows(sched)
@@ -815,7 +817,9 @@ async def test_sell_settled_exit_blocks_second_sell_same_day(first):
     await _run(sched, strategy)
     sched._order_manager.close_position.assert_awaited_once()
     assert [o[0] for o in rows.outcomes] == [f"EXIT_{first.value}"]
-    assert rows.claims[1]["reclaim_outcomes"] == ("EXIT_FAILED", "EXIT_MARKET_CLOSED")
+    assert rows.claims[1]["reclaim_outcomes"] == (
+        "EXIT_FAILED", "EXIT_MARKET_CLOSED", "EXIT_NOT_LEADER"
+    )
 
 
 async def test_sell_in_flight_claim_blocks_second_sell():
@@ -845,7 +849,7 @@ async def test_buy_claim_does_not_reclaim_failed_order():
 
 
 async def test_blocked_entries_leave_the_buy_signal_unclaimed():
-    sched = _make(entry_blocked=lambda: "reconciliation failed")
+    sched = _make(entry_blocked=AsyncMock(return_value="reconciliation failed"))
     await _run(sched, _buy_strategy())
     sched._order_manager.submit_order.assert_not_awaited()
     assert sched._signals.claims == []
@@ -853,7 +857,7 @@ async def test_blocked_entries_leave_the_buy_signal_unclaimed():
 
 
 async def test_blocked_entries_still_run_signal_exits():
-    sched = _make(entry_blocked=lambda: "reconciliation failed")
+    sched = _make(entry_blocked=AsyncMock(return_value="reconciliation failed"))
     sched._order_manager.close_position = AsyncMock(return_value=CloseOutcome.CLOSED)
     trade = _own_trade()
     await _run(sched, _sell_strategy())

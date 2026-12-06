@@ -87,13 +87,14 @@ Reconciler compares the bot's trades with IBKR's positions every 2 minutes
 
 ## Trading controls
 
-All endpoints below are under `/api/v1`. `GET /trading/status` reports pause state, engine state and broker connection with a "what to do" hint, and `entries_blocked_reasons`: why new entries are refused right now (empty when they are allowed; see [entry readiness](#risk-rules)).
+All endpoints below are under `/api/v1`. `GET /trading/status` reports pause state, `entry_halt` (the halt reason, or null), engine state and broker connection with a "what to do" hint, and `entries_blocked_reasons`: why new entries are refused right now (empty when they are allowed; see [entry readiness](#risk-rules)).
 
-- **Pause/resume:** `POST /trading/pause` and `POST /trading/resume`. Pause state survives restarts. Pause stops automated entries and strategy signal exits; manual buys remain possible, while stops, targets and manual closes keep working during market hours. An account-wide entry halt remains planned work.
-- **Close one trade:** `POST /trades/{id}/close` or the UI Close button. Responses: 200 closed, 202 exit pending, 409 not open or market closed, 502 broker failure.
+- **Pause/resume:** `POST /trading/pause` and `POST /trading/resume`. Pause state survives restarts. Pause stops automated entries and strategy signal exits; manual buys remain possible, while stops, targets and manual closes keep working during market hours.
+- **Stop all buying (entry halt):** `POST /trading/halt` (optional `{"reason": "..."}`) and `POST /trading/unhalt`, or the "Stop all buying" / "Allow buying again" button. The halt refuses every new entry, manual or automated, with `ENTRY_NOT_READY: emergency halt: <reason>`. It never blocks an exit. It lives in Redis, so it survives restarts and covers every process; if Redis can't be read, entries count as halted. It is separate from pause: clearing one leaves the other. It shows in `entry_halt`, not in `entries_blocked_reasons`, and only you can clear it (a Redis outage shows as `"Redis unreachable"` and clears when Redis is back).
+- **Close one trade:** `POST /trades/{id}/close` or the UI Close button. Responses: 200 closed, 202 exit pending, 409 not open or market closed, 502 broker failure, 503 this process does not hold the engine lock.
 - **Circuit breaker:** `GET /risk/circuit-breaker`; reset only after understanding why it tripped.
 
-**Flatten** (the "Sell everything" button) uses `POST /trading/flatten` with `{"confirm": "FLATTEN"}`; the UI sends that body silently. Flatten is best effort, not a guarantee. It pauses trading, waits up to 30 seconds for strategy buy orders that are being sent, and cancels buy orders still working at IBKR. A buy that filled only partly has its unfilled rest cancelled. Flatten then waits until IBKR reports that cancel as finished, counts the shares that really bought, and sells them. Finally it closes all open trades, including any whose buy remainder was still working. One limit remains: an entry still being sent to IBKR after the 30-second wait can still open. Inspect every returned outcome and verify broker holdings and terminal order states; HTTP success does not prove the account is flat. Resume manually only after account consistency is established.
+**Flatten** (the "Sell everything" button) uses `POST /trading/flatten` with `{"confirm": "FLATTEN"}`; the UI sends that body silently. Flatten is best effort, not a guarantee. It halts all buying and pauses trading, waits up to 30 seconds for strategy buy orders that are being sent, and cancels buy orders still working at IBKR. A buy that filled only partly has its unfilled rest cancelled. Flatten then waits until IBKR reports that cancel as finished, counts the shares that really bought, and sells them. Finally it closes all open trades, including any whose buy remainder was still working. One limit remains: an entry still being sent to IBKR after the 30-second wait can still open. Inspect every returned outcome and verify broker holdings and terminal order states; HTTP success does not prove the account is flat. Allow buying again and resume manually only after account consistency is established.
 
 ### Fills and recovery
 
@@ -208,7 +209,7 @@ The dashboard uses a dark theme; retain it when changing the UI. Watchlist, back
 
 | Page | Shows |
 |------|-------|
-| Home | Plain-English status, pause and resume, alerts, open trades; risk, watchlist and system panels under "Risk & system details" |
+| Home | Plain-English status, pause and resume, stop all buying, alerts, open trades; risk, watchlist and system panels under "Risk & system details" |
 | My Trades | Positions and P&L |
 | Strategies | Enable, configure and assign symbols |
 | Watchlist | Add and remove symbols; open one for its price chart, signals and trades |
@@ -219,7 +220,7 @@ The daily summary goes out at 16:45 ET. Trades, risk alerts and system alerts go
 
 ## Internals
 
-One backend process and one uvicorn worker run everything. `TradingEngine` (`backend/app/core/engine.py`) owns the broker, market data feed, scheduler, position monitor, reconciler, risk monitor and notifier. A Redis lease selects the leader for trading loops. Manual mutation routes do not yet enforce leadership, so run only one backend instance; the lease does not make multiple replicas safe.
+One backend process and one uvicorn worker run everything. `TradingEngine` (`backend/app/core/engine.py`) owns the broker, market data feed, scheduler, position monitor, reconciler, risk monitor and notifier. A Redis lease (the engine lock) selects the leader. Only the leader sends or cancels broker orders. Immediately before each order, retry and cancel, it checks in Redis that it still holds the lease. If Redis can't be read, it trusts a renewal from the last 20 seconds; the lease lasts 30. A process without the lease refuses entries and returns `CloseOutcome.NOT_LEADER`; the manual buy, close and flatten routes answer 503. A strategy sell refused this way is retried by the next leader the same day; a stop that failed this way is checked again when the process next takes the lock. Pause and halt work from any process. New entries also take a Postgres advisory lock around the duplicate-symbol, risk-cap and cash checks and the PENDING insert, so two processes can't both reserve the same room. Still deploy one backend instance and one worker: IBKR can't verify the lease, so a small window remains between the check and the send.
 
 | Path | Holds |
 |------|-------|

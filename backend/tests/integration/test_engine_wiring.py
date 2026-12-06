@@ -71,9 +71,11 @@ async def trading_engine():
     )
     eng.bar_refresh._startup_done = True
     eng.bar_refresh._last_run = FIXED_NOW.date()
+    await eng.trading_state.clear_entry_halt()  # a flatten in an earlier test leaves it set
     await eng.start()
     assert eng.started
     yield eng, AsyncSessionFactory
+    await eng.trading_state.clear_entry_halt()
     await eng.stop()
     await db_engine.dispose()
     for builder in (_build_broker, _build_cache, _build_circuit_breaker):

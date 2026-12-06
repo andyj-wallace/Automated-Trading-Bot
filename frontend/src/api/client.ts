@@ -21,18 +21,23 @@ async function request<T>(
     ...options,
   });
   const text = await res.text();
+  let body: (ApiResponse<T> & { detail?: unknown }) | null = null;
   try {
-    return JSON.parse(text) as ApiResponse<T>;
+    body = JSON.parse(text);
   } catch {
-    return {
-      data: null,
-      meta: { timestamp: new Date().toISOString(), request_id: "" },
-      error: {
-        code: `HTTP_${res.status}`,
-        message: text.slice(0, 200) || res.statusText,
-      },
-    };
+    body = null;
   }
+  // FastAPI's own errors ({"detail": ...}) carry no envelope; a failed status must not read as success.
+  if (body && (res.ok || body.error)) return body;
+  const detail = typeof body?.detail === "string" ? body.detail : null;
+  return {
+    data: null,
+    meta: { timestamp: new Date().toISOString(), request_id: "" },
+    error: {
+      code: `HTTP_${res.status}`,
+      message: detail ?? (text.slice(0, 200) || res.statusText),
+    },
+  };
 }
 export const api = {
   get<T>(path: string): Promise<ApiResponse<T>> {

@@ -14,6 +14,8 @@ from app.core.events import publish_system_alert
 from app.core.risk.manager import RiskRejectionError, TradeRequest, ValidationResult
 from app.monitoring.logger import error_logger, risk_logger, trading_logger
 
+NOT_LEADER = "NOT_LEADER: this process does not hold the engine lock"
+
 
 class OrderEntryMixin:
     """Entry-path methods mixed into OrderManager."""
@@ -255,6 +257,8 @@ class OrderEntryMixin:
         """
         last_exc: BaseException | None = None
         for attempt in range(1, self._order_retry_attempts + 1):
+            if not await self.may_mutate_broker():
+                return None, last_exc or RuntimeError(NOT_LEADER)
             try:
                 result = await self._broker.place_order(broker_request)
                 return result, None

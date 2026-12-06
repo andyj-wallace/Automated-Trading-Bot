@@ -466,7 +466,7 @@ class Reconciler:
         if not broker_order_id:
             return
         try:
-            await self._broker.cancel_order(broker_order_id)
+            await self._order_manager.cancel_order(broker_order_id)
         except Exception as exc:
             system_logger.warning(
                 "Reconciler: cancel failed",

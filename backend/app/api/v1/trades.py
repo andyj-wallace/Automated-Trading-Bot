@@ -24,7 +24,7 @@ from app.core.risk.growth import effective_equity
 from app.core.risk.manager import RiskRejectionError, TradeRequest
 from app.db.models.trade import TradeStatus
 from app.db.repositories.trade_repo import TradeRepo
-from app.dependencies import get_db, get_engine
+from app.dependencies import get_db, get_leader_engine
 
 router = APIRouter(prefix="/trades", tags=["trades"])
 
@@ -80,13 +80,14 @@ _CLOSE_STATUS = {
     CloseOutcome.NOT_OPEN: 409,
     CloseOutcome.MARKET_CLOSED: 409,
     CloseOutcome.FAILED: 502,
+    CloseOutcome.NOT_LEADER: 503,
 }
 
 
 @router.post("/{trade_id}/close")
 async def close_trade(
     trade_id: uuid.UUID,
-    engine: TradingEngine = Depends(get_engine),
+    engine: TradingEngine = Depends(get_leader_engine),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
     outcome = await engine.order_manager.close_position(trade_id, "MANUAL")
@@ -106,7 +107,7 @@ async def close_trade(
 @router.post("", status_code=201)
 async def create_manual_trade(
     body: ManualTradeIn,
-    engine: TradingEngine = Depends(get_engine),
+    engine: TradingEngine = Depends(get_leader_engine),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
     symbol = body.symbol.upper().strip()
@@ -160,7 +161,9 @@ async def create_manual_trade(
         await engine.order_manager.submit_order(request)
     except RiskRejectionError as exc:
         code = exc.reason.split(":", 1)[0]
-        return JSONResponse(status_code=422, content=err(code, exc.reason))
+        return JSONResponse(
+            status_code=503 if code == "NOT_LEADER" else 422, content=err(code, exc.reason)
+        )
     except Exception as exc:
         return JSONResponse(status_code=502, content=err("ORDER_FAILED", str(exc)))
 

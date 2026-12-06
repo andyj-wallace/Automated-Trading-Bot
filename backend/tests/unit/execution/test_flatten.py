@@ -45,19 +45,20 @@ def _scripted(script: dict[str, list]):
 @pytest.fixture
 def harness():
     open_rows: list = []
-    trading_state = SimpleNamespace(pause=AsyncMock())
+    trading_state = SimpleNamespace(pause=AsyncMock(), halt_entries=AsyncMock())
+    broker = AsyncMock()
+    broker.cancel_order = AsyncMock(return_value=True)
     order_manager = SimpleNamespace(
         wait_for_entries_idle=AsyncMock(return_value=True),
         adopt_entry_fill=AsyncMock(return_value=True),
         sync_fills=AsyncMock(return_value={}),
         close_position=AsyncMock(return_value=CloseOutcome.CLOSED),
+        cancel_order=lambda order_id: broker.cancel_order(order_id),
     )
     repo = SimpleNamespace(
         get_active_trades=AsyncMock(return_value=[]),
         get_open_trades=AsyncMock(return_value=open_rows),
     )
-    broker = AsyncMock()
-    broker.cancel_order = AsyncMock(return_value=True)
     broker.get_execution_summary = AsyncMock(return_value=None)
     sleep = AsyncMock()
     return SimpleNamespace(

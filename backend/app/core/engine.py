@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+from time import time as epoch_seconds
 
 from app.brokers.ibkr.client import LiveTradingGuardError
 from app.config import Settings
@@ -27,6 +28,7 @@ from app.monitoring.logger import error_logger, system_logger
 
 # Entries stop when no reconciliation has succeeded for this many reconcile intervals.
 STALE_RECONCILE_INTERVALS = 3
+NO_LOCK = "this process does not hold the engine lock"
 
 
 class TradingEngine:
@@ -82,6 +84,7 @@ class TradingEngine:
             timedelta(seconds=STALE_RECONCILE_INTERVALS * settings.reconcile_interval_seconds),
             clock=clock,
         )
+        self.entry_readiness.block(LEADERSHIP, NO_LOCK)
         self.order_manager = OrderManager(
             broker=self.broker,
             risk_manager=self.risk_manager,
@@ -95,6 +98,9 @@ class TradingEngine:
             cost_model=self.cost_model,
             is_paused=lambda: self.trading_state.is_paused(),
             readiness=self.entry_readiness,
+            holds_lock=self.holds_lock,
+            entry_halt=lambda: self.trading_state.entry_halt(),
+            shared_reservations=True,
         )
         self.feed = MarketDataFeed(self.broker, self.cache, AsyncSessionFactory)
         self.position_monitor = PositionMonitor(
@@ -304,6 +310,20 @@ class TradingEngine:
         """True while this process holds the engine lock and runs the trading loops."""
         return self._leader
 
+    def _lease_recent(self) -> bool:
+        """True while the last renewal is recent enough that no other process can hold the lease."""
+        return epoch_seconds() - self._last_renewed < self.lock.ttl_seconds * 2 / 3
+
+    async def holds_lock(self) -> bool:
+        """True if this process may send or cancel broker orders right now."""
+        if not self._leader:
+            return False
+        try:
+            return await self.lock.is_held()
+        except Exception as exc:
+            system_logger.warning("Engine lock check errored", extra={"error": str(exc)})
+            return self._lease_recent()
+
     async def _try_acquire_leadership(self) -> bool:
         try:
             acquired = await self.lock.acquire()
@@ -312,13 +332,15 @@ class TradingEngine:
             return False
         if acquired:
             self._leader = True
-            self._last_renewed = asyncio.get_running_loop().time()
+            self._last_renewed = epoch_seconds()
             await self._start_trading_parts()
         return acquired
 
     async def _start_trading_parts(self) -> None:
         """Everything that places or closes orders; runs only while we hold the lock."""
         self.entry_readiness.clear(LEADERSHIP)
+        # Another leader may have placed or closed these stops while we were out.
+        self.entry_readiness.clear_stop_faults()
         # A failed restore leaves a clean breaker (exits still work) and keeps entries blocked.
         self.entry_readiness.block(CIRCUIT_BREAKER, "circuit breaker state not restored")
         await self._reconcile()
@@ -331,7 +353,7 @@ class TradingEngine:
         system_logger.info("Trading loops started (engine lock held)")
 
     async def _stop_trading_parts(self) -> None:
-        self.entry_readiness.block(LEADERSHIP, "this process does not hold the engine lock")
+        self.entry_readiness.block(LEADERSHIP, NO_LOCK)
         await self._reconciler_task.stop()
         await self.scheduler.stop()
         await self.position_monitor.stop()
@@ -357,12 +379,12 @@ class TradingEngine:
                 renewed = await self.lock.renew()
             except Exception as exc:
                 renewed = False
-                still_valid = loop.time() - self._last_renewed < self.lock.ttl_seconds * 2 / 3
+                still_valid = self._lease_recent()
                 system_logger.warning("Engine lock renewal errored", extra={"error": str(exc)})
                 if still_valid:
                     continue
             if renewed:
-                self._last_renewed = loop.time()
+                self._last_renewed = epoch_seconds()
                 continue
             self._leader = False
             await self._stop_trading_parts()

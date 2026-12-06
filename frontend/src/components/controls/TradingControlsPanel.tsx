@@ -1,4 +1,4 @@
-/** Trading controls: status chip, pause/resume, and flatten-all (typed confirmation). */
+/** Trading controls: status chip, pause/resume, stop all buying, and flatten-all (typed confirmation). */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -8,15 +8,22 @@ import { useLiveStore } from "../../store/liveStore";
 import type { FlattenResult, FlattenResultItem, Trade, TradingStatus } from "../../types/api";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 
+// TradingState.entry_halt() reports this when Redis can't be read; it clears when Redis recovers.
+const HALT_UNREADABLE = "Redis unreachable";
+
 function summarize(s: TradingStatus): { headline: string; detail: string; dot: string } {
   if (!s.broker_connected)
     return { headline: "Not trading", detail: "The bot can't reach your broker. It will reconnect on its own.", dot: "bg-red-500" };
   if (s.circuit_breaker_halted)
     return { headline: "Stopped for today", detail: "The daily loss limit was hit, so the bot stops to protect your money. It resumes tomorrow.", dot: "bg-red-500" };
+  if (s.entry_halt === HALT_UNREADABLE)
+    return { headline: "Not opening new trades", detail: "The bot can't read its settings store (Redis), so it opens no new trades until that recovers. Open trades are still managed and can be closed.", dot: "bg-red-500" };
+  if (s.entry_halt)
+    return { headline: "All buying stopped", detail: `No new trades open, not even your own buys (${s.entry_halt}). Open trades are still managed and can be closed. Press "Allow buying again" to undo.`, dot: "bg-red-500" };
   if (s.entries_blocked_reasons.length > 0)
     return { headline: "Not opening new trades", detail: `A safety check failed (${s.entries_blocked_reasons.join("; ")}). Open trades are still managed and can be closed. New trades resume once it clears.`, dot: "bg-amber-500" };
   if (s.paused)
-    return { headline: "Paused", detail: "The bot won't open new trades until you resume.", dot: "bg-amber-500" };
+    return { headline: "Paused", detail: "The bot won't open or sell trades from its strategies until you resume. Stops still work, and you can still buy or sell by hand.", dot: "bg-amber-500" };
   if (!s.market_open)
     return { headline: "Waiting for the market to open", detail: "Trading starts automatically when the market opens.", dot: "bg-gray-500" };
   return { headline: "Trading automatically", detail: "The bot finds trades, sizes them and manages exits for you.", dot: "bg-emerald-500" };
@@ -34,7 +41,8 @@ function describeFlatten(results: FlattenResultItem[]): string {
       else if (
         item.outcome === "ENTRY_CANCEL_FAILED" ||
         item.outcome === "FAILED" ||
-        item.outcome === "MARKET_CLOSED"
+        item.outcome === "MARKET_CLOSED" ||
+        item.outcome === "NOT_LEADER"
       )
         failed++;
     } else if (item.outcome === "ENTRIES_STILL_IN_FLIGHT") {
@@ -47,7 +55,7 @@ function describeFlatten(results: FlattenResultItem[]): string {
   if (failed > 0) parts.push(`${failed} could not be handled. Check the Trades page.`);
   if (inFlight)
     parts.push("Some buy orders were still being sent and may still open. Check the Trades page.");
-  parts.push("The bot is paused.");
+  parts.push("All buying is stopped and the bot is paused.");
   return parts.join(" ");
 }
 
@@ -66,6 +74,14 @@ export function TradingControlsPanel() {
   const pauseMutation = useMutation({
     mutationFn: async (pause: boolean) => {
       const res = await api.post(pause ? "/trading/pause" : "/trading/resume", pause ? {} : undefined);
+      if (res.error) throw new Error(res.error.message);
+    },
+    onSuccess: refresh,
+  });
+
+  const haltMutation = useMutation({
+    mutationFn: async (halt: boolean) => {
+      const res = await api.post(halt ? "/trading/halt" : "/trading/unhalt", halt ? {} : undefined);
       if (res.error) throw new Error(res.error.message);
     },
     onSuccess: refresh,
@@ -111,10 +127,10 @@ export function TradingControlsPanel() {
   const pnlText = `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`;
   const impact =
     n === 0
-      ? "You have no open positions, so there is nothing to sell. This still pauses the bot so it won't buy again until you resume."
+      ? "You have no open positions, so there is nothing to sell. This still stops all buying and pauses the bot until you allow buying again and resume."
       : missing === n
-        ? `Sells ${n} position${plural} at the current price (live prices unavailable, so the profit or loss is unknown) and pauses the bot.`
-        : `Sells ${n} position${plural} at the current price (now about ${pnlText} in total${missing ? `, not counting ${missing} with no live price` : ""}) and pauses the bot. It won't buy again until you resume.`;
+        ? `Sells ${n} position${plural} at the current price (live prices unavailable, so the profit or loss is unknown), stops all buying and pauses the bot.`
+        : `Sells ${n} position${plural} at the current price (now about ${pnlText} in total${missing ? `, not counting ${missing} with no live price` : ""}), stops all buying and pauses the bot. Nothing is bought again until you allow buying again and resume.`;
 
   const c = status ? summarize(status) : null;
 
@@ -144,6 +160,17 @@ export function TradingControlsPanel() {
             {status.paused ? "Resume trading" : "Pause trading"}
           </button>
         )}
+        {status && status.entry_halt !== HALT_UNREADABLE && (
+          <button
+            onClick={() => haltMutation.mutate(!status.entry_halt)}
+            disabled={haltMutation.isPending}
+            className={`px-4 py-2 text-sm font-medium rounded text-white disabled:opacity-40 ${
+              status.entry_halt ? "bg-emerald-600 hover:bg-emerald-700" : "bg-gray-700 hover:bg-gray-600"
+            }`}
+          >
+            {status.entry_halt ? "Allow buying again" : "Stop all buying"}
+          </button>
+        )}
         <button
           onClick={() => setFlattenOpen(true)}
           className="px-3 py-2 text-sm font-medium rounded border border-red-800 text-red-300 hover:bg-red-950"
@@ -152,9 +179,9 @@ export function TradingControlsPanel() {
         </button>
       </div>
 
-      {(message || pauseMutation.error) && (
+      {(message || pauseMutation.error || haltMutation.error) && (
         <p className="basis-full text-sm text-gray-300" role="status">
-          {pauseMutation.error?.message ?? message}
+          {pauseMutation.error?.message ?? haltMutation.error?.message ?? message}
         </p>
       )}
 

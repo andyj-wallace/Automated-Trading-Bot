@@ -34,11 +34,12 @@ def h():
     return SimpleNamespace(
         row=row,
         working=_order(row.id, "WORKING"),
-        trading_state=SimpleNamespace(pause=AsyncMock()),
+        trading_state=SimpleNamespace(pause=AsyncMock(), halt_entries=AsyncMock()),
         order_manager=SimpleNamespace(
             wait_for_entries_idle=AsyncMock(return_value=True),
             adopt_entry_fill=AsyncMock(),
             close_position=AsyncMock(),
+            cancel_order=lambda order_id: broker.cancel_order(order_id),
         ),
         repo=SimpleNamespace(
             get_active_trades=AsyncMock(return_value=[row]),

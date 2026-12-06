@@ -1,4 +1,4 @@
-"""Flatten steps: pause trading, settle in-flight entries, then close every OPEN trade."""
+"""Flatten steps: halt entries, settle in-flight entries, then close every OPEN trade."""
 
 from __future__ import annotations
 
@@ -24,7 +24,8 @@ async def flatten_positions(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[dict]:
-    """Pause trading, settle in-flight entries, then close every OPEN trade."""
+    """Halt all entries and pause automation, settle in-flight entries, close every OPEN trade."""
+    await trading_state.halt_entries("flatten")
     await trading_state.pause("flatten")
     results: list[dict] = []
     if not await order_manager.wait_for_entries_idle(idle_timeout):
@@ -71,7 +72,7 @@ async def _settle_entry(
     try:
         order = await broker.find_order_by_ref(ref)
         if order is not None and order.status == "WORKING":
-            cancelled = await broker.cancel_order(order.broker_order_id)
+            cancelled = await order_manager.cancel_order(order.broker_order_id)
             if not cancelled:
                 return "ENTRY_CANCEL_FAILED"
         if order is not None and not order.is_terminal:

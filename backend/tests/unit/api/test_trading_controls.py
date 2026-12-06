@@ -84,6 +84,7 @@ def env(monkeypatch):
         in_eval_window=lambda: False,
         fresh_price=AsyncMock(return_value=Decimal("150")),
     )
+    order_manager.cancel_order = engine.broker.cancel_order
     app = FastAPI()
     for module in (trading, trades, signals, symbols):
         app.include_router(module.router, prefix="/api/v1")
@@ -117,6 +118,7 @@ def test_status_shape(env):
         "scheduler_last_cycle_at": NOW.isoformat(), "open_trade_count": 1,
         "circuit_breaker_halted": False,
         "entries_blocked_reasons": [],
+        "entry_halt": None,
         "broker": {
             "state": "connected", "down_since": None, "last_connected_at": None,
             "last_error": None, "hint": None,
@@ -170,6 +172,7 @@ def test_flatten_closes_all_and_leaves_paused(env):
     data = resp.json()["data"]
     assert [r["outcome"] for r in data["results"]] == ["CLOSED", "PENDING_EXIT"]
     assert env.cache.data["trading:paused"] == "1"
+    assert env.cache.data["trading:entry_halt"] == "flatten"
     calls = env.engine.order_manager.close_position.await_args_list
     assert all(c.args[1] == "MANUAL" for c in calls)
 
@@ -203,7 +206,7 @@ def test_flatten_cancels_working_entry_and_closes_open(env):
     [
         (CloseOutcome.CLOSED, 200), (CloseOutcome.PENDING_EXIT, 202),
         (CloseOutcome.NOT_OPEN, 409), (CloseOutcome.MARKET_CLOSED, 409),
-        (CloseOutcome.FAILED, 502),
+        (CloseOutcome.FAILED, 502), (CloseOutcome.NOT_LEADER, 503),
     ],
 )
 def test_manual_close_maps_outcome(env, outcome, status):
@@ -307,3 +310,56 @@ def test_bars_endpoint(env):
     data = env.client.get("/api/v1/symbols/aapl/bars?days=30").json()["data"]
     assert data[0]["close"] == "1.5" and data[0]["volume"] == 1000
     assert get_bars.await_args.args[0] == "AAPL"
+
+
+async def test_entry_halt_roundtrip_and_redis_down_is_halted():
+    state = TradingState(FakeCache())
+    assert await state.entry_halt() is None
+    await state.halt_entries("")
+    assert await state.entry_halt() == "manual halt"
+    await state.clear_entry_halt()
+    assert await state.entry_halt() is None
+    assert await TradingState(FakeCache(fail=True)).entry_halt() == "Redis unreachable"
+
+
+def test_halt_and_unhalt_endpoints(env):
+    env.monkeypatch.setattr(trading.TradeRepo, "get_open_trades", AsyncMock(return_value=[]))
+    resp = env.client.post("/api/v1/trading/halt", json={"reason": "news"})
+    assert resp.json()["data"] == {"entry_halt": "news"}
+    assert env.client.get("/api/v1/trading/status").json()["data"]["entry_halt"] == "news"
+    assert env.client.post("/api/v1/trading/unhalt").json()["data"] == {"entry_halt": None}
+    assert "trading:entry_halt" not in env.cache.data
+
+
+@pytest.mark.parametrize(
+    "method,path,body",
+    [
+        ("post", "/api/v1/trades", {"symbol": "aapl", "stop_loss_price": "148"}),
+        ("post", f"/api/v1/trades/{uuid.uuid4()}/close", None),
+        ("post", "/api/v1/trading/flatten", {"confirm": "FLATTEN"}),
+    ],
+)
+def test_a_follower_refuses_broker_changes(env, method, path, body):
+    env.engine.is_leader = False
+    resp = getattr(env.client, method)(path, json=body)
+    assert resp.status_code == 503
+    env.engine.order_manager.submit_order.assert_not_awaited()
+    env.engine.order_manager.close_position.assert_not_awaited()
+    env.engine.broker.cancel_order.assert_not_awaited()
+
+
+def test_a_follower_can_still_pause_and_halt(env):
+    env.monkeypatch.setattr(trading.TradeRepo, "get_open_trades", AsyncMock(return_value=[]))
+    env.engine.is_leader = False
+    assert env.client.post("/api/v1/trading/pause").status_code == 200
+    assert env.client.post("/api/v1/trading/halt").status_code == 200
+    assert env.client.get("/api/v1/trading/status").status_code == 200
+
+
+def test_manual_order_refused_for_lost_lock_is_503(env):
+    env.engine.order_manager.submit_order.side_effect = RiskRejectionError(
+        "NOT_LEADER: this process does not hold the engine lock", None
+    )
+    resp = _manual(env)
+    assert resp.status_code == 503
+    assert resp.json()["error"]["code"] == "NOT_LEADER"

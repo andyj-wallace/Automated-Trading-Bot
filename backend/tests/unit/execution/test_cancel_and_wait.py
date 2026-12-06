@@ -49,6 +49,9 @@ class _Host(FillSyncMixin):
         self._broker = broker
         self._stop_cancel_wait_seconds = 0.2
 
+    async def may_mutate_broker(self) -> bool:
+        return True
+
 
 async def test_cancel_and_wait_bounds_stalled_broker_calls():
     order_ref = f"{uuid.uuid4()}:stop"

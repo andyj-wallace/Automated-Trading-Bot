@@ -4,7 +4,9 @@ Operator controls for automated trading.
 GET  /api/v1/trading/status   — Pause state, market/window state, broker, lock, scheduler
 POST /api/v1/trading/pause    — Block automated entries (exits keep working)
 POST /api/v1/trading/resume   — Allow automated entries again
-POST /api/v1/trading/flatten  — Pause, then close every OPEN trade ({"confirm": "FLATTEN"})
+POST /api/v1/trading/halt     — Block every new entry, manual too (exits keep working)
+POST /api/v1/trading/unhalt   — Allow new entries again
+POST /api/v1/trading/flatten  — Halt and pause, then close every OPEN trade ({"confirm": "FLATTEN"})
 """
 
 from decimal import Decimal
@@ -17,7 +19,7 @@ from app.api.v1.schemas import FlattenIn, PauseIn, err, ok
 from app.core.engine import TradingEngine
 from app.core.execution.flatten import flatten_positions
 from app.db.repositories.trade_repo import TradeRepo
-from app.dependencies import get_db, get_engine
+from app.dependencies import get_db, get_engine, get_leader_engine
 
 router = APIRouter(prefix="/trading", tags=["trading"])
 
@@ -48,6 +50,7 @@ async def trading_status(
         content=ok(
             {
                 "paused": await engine.trading_state.is_paused(),
+                "entry_halt": await engine.trading_state.entry_halt(),
                 "market_open": engine.market_open(),
                 "in_eval_window": engine.in_eval_window(),
                 "broker_connected": engine.broker.is_connected(),
@@ -78,10 +81,25 @@ async def resume_trading(engine: TradingEngine = Depends(get_engine)) -> JSONRes
     return JSONResponse(content=ok({"paused": False}))
 
 
+@router.post("/halt")
+async def halt_entries(
+    body: PauseIn = Body(default_factory=PauseIn),
+    engine: TradingEngine = Depends(get_engine),
+) -> JSONResponse:
+    await engine.trading_state.halt_entries(body.reason)
+    return JSONResponse(content=ok({"entry_halt": await engine.trading_state.entry_halt()}))
+
+
+@router.post("/unhalt")
+async def clear_entry_halt(engine: TradingEngine = Depends(get_engine)) -> JSONResponse:
+    await engine.trading_state.clear_entry_halt()
+    return JSONResponse(content=ok({"entry_halt": None}))
+
+
 @router.post("/flatten")
 async def flatten(
     body: FlattenIn,
-    engine: TradingEngine = Depends(get_engine),
+    engine: TradingEngine = Depends(get_leader_engine),
     db: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
     if body.confirm != "FLATTEN":
@@ -92,4 +110,6 @@ async def flatten(
     results = await flatten_positions(
         engine.trading_state, engine.order_manager, engine.broker, TradeRepo(db)
     )
-    return JSONResponse(content=ok({"paused": True, "results": results}))
+    return JSONResponse(
+        content=ok({"paused": True, "entry_halt": "flatten", "results": results})
+    )

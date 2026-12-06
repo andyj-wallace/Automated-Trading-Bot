@@ -51,6 +51,9 @@ class _TradingState:
     async def pause(self, reason: str = "") -> None:
         self._paused["v"] = True
 
+    async def halt_entries(self, reason: str = "") -> None:
+        pass
+
 
 async def test_flatten_waits_for_in_flight_entry_then_closes_it() -> None:
     broker = GatedBroker()

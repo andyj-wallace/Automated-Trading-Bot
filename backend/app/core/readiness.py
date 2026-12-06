@@ -63,6 +63,11 @@ class EntryReadiness:
         """The trade has a broker stop again, or has closed."""
         self.clear(f"{_STOP}{trade_id}")
 
+    def clear_stop_faults(self) -> None:
+        """Drop every per-trade stop fault; the next reconciliation re-checks every stop."""
+        for key in [k for k in self._faults if k.startswith(_STOP)]:
+            self.clear(key)
+
     def record_reconcile(self, report: _Report) -> None:
         """Apply one reconciler run: a skipped run blocks; a full run sets the mismatch state."""
         if report.skipped:

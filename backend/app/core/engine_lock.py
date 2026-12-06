@@ -24,6 +24,10 @@ class EngineLock:
         """Take the lease if nobody holds it."""
         return await self._cache.set_if_absent(self._key, self._token, self._ttl)
 
+    async def is_held(self) -> bool:
+        """True if Redis still has our token under the lock key."""
+        return (await self._cache.get(self._key)) == self._token
+
     async def renew(self) -> bool:
         """Extend the lease; False if we no longer own it."""
         return await self._cache.compare_and_expire(self._key, self._token, self._ttl)

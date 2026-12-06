@@ -207,6 +207,7 @@ export interface TradingStatus {
   open_trade_count: number;
   circuit_breaker_halted: boolean;
   entries_blocked_reasons: string[];
+  entry_halt: string | null;
   broker: BrokerConnection;
   growth_mode: GrowthModeStatus;
 }
@@ -215,7 +216,7 @@ export type FlattenEntryOutcome = "ENTRY_CANCELLED" | "ENTRY_ADOPTED" | "ENTRY_C
 export interface FlattenInFlightItem { outcome: "ENTRIES_STILL_IN_FLIGHT" }
 export interface FlattenTradeItem { trade_id: string; symbol: string; outcome: string }
 export type FlattenResultItem = FlattenInFlightItem | FlattenTradeItem;
-export interface FlattenResult { paused: boolean; results: FlattenResultItem[] }
+export interface FlattenResult { paused: boolean; entry_halt: string; results: FlattenResultItem[] }
 
 export interface CircuitBreakerStatus {
   daily_halted: boolean;

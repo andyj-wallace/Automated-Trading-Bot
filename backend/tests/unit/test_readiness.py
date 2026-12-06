@@ -94,6 +94,15 @@ def test_failed_stop_blocks_until_that_trade_has_a_stop():
     assert readiness.blocked_reasons() == []
 
 
+def test_clear_stop_faults_keeps_other_faults():
+    readiness, _ = _ready()
+
+    readiness.stop_failed("t1", "AAPL")
+    readiness.block(CIRCUIT_BREAKER, "circuit breaker state not restored")
+    readiness.clear_stop_faults()
+    assert readiness.blocked_reasons() == ["circuit breaker state not restored"]
+
+
 def test_named_fault_blocks_until_cleared():
     readiness, _ = _ready()
 

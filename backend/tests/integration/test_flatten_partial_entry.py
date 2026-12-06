@@ -107,7 +107,7 @@ async def _submit_entry_working_with_no_fills(broker, session_factory, cache) ->
 
 async def _flatten(broker, session_factory, cache) -> list[dict]:
     manager = _manager(broker, session_factory, cache)
-    trading_state = SimpleNamespace(pause=AsyncMock())
+    trading_state = SimpleNamespace(pause=AsyncMock(), halt_entries=AsyncMock())
     async with session_factory() as session:
         return await flatten_positions(
             trading_state, manager, broker, TradeRepo(session), idle_timeout=1.0

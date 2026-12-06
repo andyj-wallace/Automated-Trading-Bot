@@ -8,7 +8,8 @@ submit_order() orchestrates the full execution pipeline:
         "read aggregate risk → validate → reserve via PENDING row" is
         atomic across concurrent submit_order() calls — otherwise two
         trades submitted close together could each pass the portfolio risk
-        cap independently, since neither would see the other's risk until
+        cap independently (a Postgres advisory lock extends this to other
+        processes when shared_reservations is on), since neither would see the other's risk until
         far later (previously: only once it reached OPEN, after the full
         broker round-trip). Aggregate risk now also counts PENDING/SUBMITTED
         trades, not just OPEN — see TradeRepo.get_active_trades.
@@ -38,12 +39,15 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC as UTC
 from datetime import datetime as datetime
 from datetime import timedelta as timedelta
 from decimal import Decimal
 from enum import Enum as Enum
+
+from sqlalchemy import text
 
 from app.brokers.base import BaseBroker, OrderResult
 from app.brokers.base import OrderRequest as OrderRequest
@@ -59,7 +63,7 @@ from app.core.execution.order_close import (
 from app.core.execution.order_close import (
     OrderCloseMixin,
 )
-from app.core.execution.order_entry import OrderEntryMixin
+from app.core.execution.order_entry import NOT_LEADER, OrderEntryMixin
 from app.core.execution.order_fills import FillSyncMixin
 from app.core.execution.order_records import OrderRecordsMixin
 from app.core.execution.order_stops import ProtectiveStopMixin
@@ -78,6 +82,10 @@ from app.monitoring.logger import audit_logger, error_logger, trading_logger
 from app.monitoring.logger import risk_logger as risk_logger
 
 _calculator = RiskCalculator()
+
+# Postgres advisory lock id shared by every process that reserves new entries.
+RESERVATION_LOCK_ID = 7_301_004
+RESERVATION_LOCK_TIMEOUT = "10s"
 
 
 class OrderManager(
@@ -135,8 +143,14 @@ class OrderManager(
         cost_model: CostModel | None = None,
         is_paused: Callable[[], Awaitable[bool]] | None = None,
         readiness: EntryReadiness | None = None,
+        holds_lock: Callable[[], Awaitable[bool]] | None = None,
+        entry_halt: Callable[[], Awaitable[str | None]] | None = None,
+        shared_reservations: bool = False,
     ) -> None:
         self._growth = growth
+        self._holds_lock = holds_lock
+        self._entry_halt = entry_halt
+        self._shared_reservations = shared_reservations
         self._is_paused = is_paused
         self._readiness = readiness
         self._account_type = account_type  # None skips the settled-cash / day-trade checks
@@ -169,11 +183,40 @@ class OrderManager(
             and await self._is_paused()
         )
 
-    def entry_blocked_reason(self) -> str | None:
+    async def entry_blocked_reason(self) -> str | None:
         """Why every new entry, manual or strategy, is refused right now; None when allowed."""
-        if self._readiness is None:
-            return None
-        return "; ".join(self._readiness.blocked_reasons()) or None
+        reasons = [] if self._readiness is None else list(self._readiness.blocked_reasons())
+        if self._entry_halt is not None and (halt := await self._entry_halt()):
+            reasons.insert(0, f"emergency halt: {halt}")
+        return "; ".join(reasons) or None
+
+    async def may_mutate_broker(self) -> bool:
+        """False when this process must not send or cancel broker orders."""
+        if self._holds_lock is None or await self._holds_lock():
+            return True
+        trading_logger.warning("OrderManager: broker change refused, engine lock not held")
+        return False
+
+    async def cancel_order(self, broker_order_id: str) -> bool:
+        """Cancel one broker order; False without a broker call when this process may not."""
+        if not await self.may_mutate_broker():
+            return False
+        return await self._broker.cancel_order(broker_order_id)
+
+    @asynccontextmanager
+    async def _reservation(self) -> AsyncIterator[None]:
+        """Serialize entry checks and the PENDING insert across processes (Postgres lock)."""
+        if not (self._shared_reservations and self._session_factory):
+            yield
+            return
+        async with self._session_factory() as session, session.begin():
+            await session.execute(
+                text(f"SET LOCAL lock_timeout = '{RESERVATION_LOCK_TIMEOUT}'")
+            )
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(:id)"), {"id": RESERVATION_LOCK_ID}
+            )
+            yield
 
     @property
     def protective_stops_enabled(self) -> bool:
@@ -231,11 +274,12 @@ class OrderManager(
                         "TRADING_PAUSED: strategy entries are blocked while trading is paused",
                         request,
                     )
-                if blocked := self.entry_blocked_reason():
+                if blocked := await self.entry_blocked_reason():
                     raise RiskRejectionError(f"ENTRY_NOT_READY: {blocked}", request)
-                validation = await self._validate_entry(request)
-                if self._session_factory:
-                    await self._create_pending(request, validation)
+                async with self._reservation():
+                    validation = await self._validate_entry(request)
+                    if self._session_factory:
+                        await self._create_pending(request, validation)
             except BaseException:
                 self._entry_done()
                 raise
@@ -262,10 +306,14 @@ class OrderManager(
                 raise RiskRejectionError(
                     "TRADING_PAUSED: paused before the order was sent", request
                 )
-            if blocked := self.entry_blocked_reason():
+            if blocked := await self.entry_blocked_reason():
                 if self._session_factory:
                     await self._transition(request.trade_id, "CANCELLED")
                 raise RiskRejectionError(f"ENTRY_NOT_READY: {blocked} (before send)", request)
+            if not await self.may_mutate_broker():
+                if self._session_factory:
+                    await self._transition(request.trade_id, "CANCELLED")
+                raise RiskRejectionError(NOT_LEADER, request)
             broker_request, order_result, broker_error, state_unknown = (
                 await self._submit_entry(request)
             )

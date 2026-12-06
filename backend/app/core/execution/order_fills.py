@@ -84,6 +84,8 @@ class FillSyncMixin:
             if current is None or current.is_terminal:
                 return current
             last = current
+            if not await self.may_mutate_broker():
+                return current
             step = "cancel"
             await asyncio.wait_for(
                 self._broker.cancel_order(current.broker_order_id or broker_order_id),
