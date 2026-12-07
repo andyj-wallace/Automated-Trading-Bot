@@ -26,9 +26,10 @@ class SimulatedTrade:
     entry_time: datetime
     exit_price: Decimal | None = None
     exit_time: datetime | None = None
-    exit_reason: str | None = None   # "STOP_LOSS" | "TAKE_PROFIT" | "END_OF_DATA"
+    exit_reason: str | None = None   # STOP_LOSS | TAKE_PROFIT | SIGNAL_EXIT | STALE_TIMEOUT | END_OF_DATA
     pnl: Decimal | None = None
     commission_paid: Decimal = Decimal("0")  # entry + exit leg, already netted into pnl
+    current_stop: Decimal | None = None  # trailed stop; stop_loss_price stays as approved
 
 
 @dataclass
@@ -53,9 +54,10 @@ class BacktestMetrics:
 
     bars_tested: int
     signals_generated: int
-    signals_rejected: int        # by RiskManager
+    signals_rejected: int        # by the risk, holdings and cash checks
     total_commission_paid: Decimal = Decimal("0")
     ending_balance: Decimal = Decimal("0")  # initial balance + total_return
+    rejections: dict[str, int] = field(default_factory=dict)  # rejection code -> count
 
 
 @dataclass

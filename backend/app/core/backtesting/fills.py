@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from app.brokers.base import PriceBar
@@ -12,13 +12,23 @@ from app.core.risk.costs import CostModel
 
 
 def exit_fill(
-    trade: SimulatedTrade, bar: PriceBar, slippage_pct: Decimal
+    trade: SimulatedTrade,
+    bar: PriceBar,
+    slippage_pct: Decimal,
+    *,
+    sell_signalled: bool = False,
+    stale_days: int | None = None,
 ) -> tuple[Decimal, str] | None:
-    """Exit price and reason if `bar` reaches the stop or target; a gap past a level fills at the open."""
-    if bar.open <= trade.stop_loss_price:
+    """Exit price and reason if the trade leaves on `bar`; a gap past a level fills at the open."""
+    stop = trade.current_stop or trade.stop_loss_price
+    if bar.open <= stop:
         return apply_slippage(bar.open, -1, slippage_pct), "STOP_LOSS"
-    if bar.low <= trade.stop_loss_price:
-        return apply_slippage(trade.stop_loss_price, -1, slippage_pct), "STOP_LOSS"
+    if sell_signalled:
+        return apply_slippage(bar.open, -1, slippage_pct), "SIGNAL_EXIT"
+    if stale_days is not None and bar.timestamp - trade.entry_time >= timedelta(days=stale_days):
+        return apply_slippage(bar.open, -1, slippage_pct), "STALE_TIMEOUT"
+    if bar.low <= stop:
+        return apply_slippage(stop, -1, slippage_pct), "STOP_LOSS"
     if bar.open >= trade.take_profit_price:
         return apply_slippage(bar.open, -1, slippage_pct), "TAKE_PROFIT"
     if bar.high >= trade.take_profit_price:
