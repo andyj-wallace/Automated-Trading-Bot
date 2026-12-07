@@ -197,7 +197,7 @@ async def test_signal_opens_exactly_one_trade(trading_engine):
         assert trades[0].status == TradeStatus.OPEN
         assert trades[0].strategy_id == strategy.id
         assert len(signals) == 1
-        assert signals[0].outcome == "SUBMITTED"
+        assert signals[0].outcome == "FILLED"
         assert signals[0].trade_id == trades[0].id
     finally:
         registry._classes.pop("test_always_buy", None)

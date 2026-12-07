@@ -371,12 +371,6 @@ Not bugs:
 
 Everything here runs on the paper account. Settings are in `.env.example`; terms are explained in the README's Growth mode section.
 
-### 0. Repair execution and deterministic authorization
-
-The November 13 review passed 823 backend unit tests, backend lint, frontend lint and the frontend build/type check. Focused mock probes still reproduced the failures below. Add regression coverage for the invariants as each is fixed; passing existing tests is insufficient for live approval.
-
-- [ ] **P2 / AR-10 (broker outcomes) — Report broker outcomes accurately.** `scheduler_submit.py` records SUBMITTED whenever submission returns without raising, including REJECTED/ERROR results; the manual route can return HTTP 201 for the cancelled trade. Inspect the broker outcome and expose accepted, working, partial, rejected, unknown and filled states to the signal log and API/UI. Done when clean broker rejection and uncertain submission produce truthful outcomes without weakening successful-order behavior.
-
 ### 1. Make historical and paper validation representative
 
 - [ ] **P1 / AR-08 — Share simulation and execution policy.** In `backtesting/engine.py`, `portfolio_engine.py` and `backtesting_helpers.py`, apply aggregate capital/cash reservations, growth-universe and position constraints, settlement and relevant exit rules, including signal exits. Advance portfolio slots on a shared calendar. Done when two simultaneous 40-share/$25 positions cannot consume about $2,001 on $1,000, and matching simulated/execution proposals produce explainable equivalent authorization decisions.

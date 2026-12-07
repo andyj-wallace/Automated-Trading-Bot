@@ -66,7 +66,7 @@ from app.core.execution.order_close import (
 from app.core.execution.order_close import (
     OrderCloseMixin,
 )
-from app.core.execution.order_entry import NOT_LEADER, OrderEntryMixin
+from app.core.execution.order_entry import NOT_LEADER, EntryStateUnknownError, OrderEntryMixin
 from app.core.execution.order_fills import FillSyncMixin
 from app.core.execution.order_journal import OrderJournalMixin, intent_outcome
 from app.core.execution.order_records import OrderRecordsMixin
@@ -360,9 +360,18 @@ class OrderManager(
             # ------------------------------------------------------------------
             # Step 7 — Record the outcome. Nothing becomes OPEN without a real fill.
             # ------------------------------------------------------------------
-            filled = await self._record_entry_outcome(
-                request, validation, order_result, broker_request, state_unknown
-            )
+            try:
+                filled, order_result = await self._record_entry_outcome(
+                    request, validation, order_result, broker_request, state_unknown
+                )
+            except Exception as exc:
+                raise EntryStateUnknownError(
+                    f"entry for {request.symbol} was sent but its outcome was not recorded: {exc}"
+                ) from exc
+            if broker_error and state_unknown:
+                raise EntryStateUnknownError(
+                    f"entry for {request.symbol} may be at the broker: {broker_error}"
+                ) from broker_error
             if broker_error:
                 raise broker_error
 

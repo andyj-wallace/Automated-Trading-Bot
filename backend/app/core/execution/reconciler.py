@@ -243,8 +243,8 @@ class Reconciler:
             return
         entry = await self._broker.find_order_by_ref(f"{trade.id}:entry")
 
-        if entry is not None and entry.status in ("FILLED", "PARTIAL", "WORKING") and entry.filled_quantity > 0:
-            if entry.status == "WORKING":
+        if entry is not None and entry.status != "REJECTED" and entry.filled_quantity > 0:
+            if not entry.is_terminal:
                 await self._cancel_quietly(entry.broker_order_id)
             fill = await self._broker.get_execution_summary(f"{trade.id}:entry") or entry
             if await self._order_manager.adopt_entry_fill(trade.id, fill):
@@ -256,7 +256,7 @@ class Reconciler:
                 await self._cancel_trade(trade.id, report, "pending_cancelled")
             return
 
-        if entry is not None and entry.status == "WORKING":
+        if entry is not None and not entry.is_terminal:
             if age >= SUBMITTED_TIMEOUT and self._is_market_open():
                 await self._cancel_quietly(entry.broker_order_id)
                 report.add("entry_working_cancelled")
