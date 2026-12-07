@@ -59,7 +59,7 @@ Before enabling entries, review the [entry-safety limits](README.md#risk-rules),
 - `curl -s -u user:password http://localhost:8080/api/v1/system/health` shows every component ok (database, redis, broker, engine).
 - Review startup/reconnect recovery messages and reconciliation recency. Confirm quantities in both directions, order states, entry/exit fills, commissions and accepted protective stops directly against IBKR, including any partially filled order.
 - No unresolved reconciler mismatches or unexplained alerts (`docker compose -f docker-compose.prod.yml logs --since 24h backend | grep -i error`; also `logs/error.log` in the `app_logs` volume).
-- Compare signal outcomes with broker results using the [signal-reporting caveat](README.md#growth-mode-small-accounts).
+- Compare signal outcomes with broker results using the [signal outcomes](README.md#growth-mode-small-accounts) the README lists.
 - Record configured pricing plan, actual fees, data mode, experimental capital and operating expenses. Passing the fee threshold is an eligibility check, not evidence of expected profit.
 - The backup ran (section 6).
 

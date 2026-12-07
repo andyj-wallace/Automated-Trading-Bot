@@ -270,3 +270,15 @@ async def test_entry_still_error_at_timeout_fails_without_adoption(harness):
     h.order_manager.sync_fills.assert_not_awaited()
     h.order_manager.adopt_entry_fill.assert_not_awaited()
     h.order_manager.close_position.assert_not_awaited()
+
+
+async def test_entry_with_unreadable_status_is_cancelled(harness):
+    h = harness
+    row = _row("MSFT", TradeStatus.SUBMITTED)
+    h.repo.get_active_trades.return_value = [row]
+    h.broker.find_order_by_ref = _scripted(
+        {f"{row.id}:entry": [_order("ERROR"), _order("REJECTED")]}
+    )
+    results = await _run(h)
+    h.broker.cancel_order.assert_awaited_once_with("O1")
+    assert results == [{"trade_id": str(row.id), "symbol": "MSFT", "outcome": "ENTRY_CANCELLED"}]

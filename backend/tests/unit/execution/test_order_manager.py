@@ -11,12 +11,15 @@ Verifies the full Checkpoint requirement:
 
 import asyncio
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.brokers.base import OrderResult
 from app.brokers.mock.client import MockBroker
+from app.core.execution.order_entry import EntryStateUnknownError, entry_outcome
 from app.core.execution.order_manager import OrderManager
 from app.core.risk.manager import RiskManager, RiskRejectionError, TradeRequest
 
@@ -354,9 +357,10 @@ class TestOrderRetry:
         broker.place_order = fails
         broker.find_order_by_ref = lookup_fails
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(EntryStateUnknownError) as exc:
             await retrying_manager.submit_order(_request())
 
+        assert isinstance(exc.value.__cause__, ConnectionError)
         assert calls["n"] == 1  # the first order may be live; a retry could place a second
 
     @pytest.mark.asyncio
@@ -485,3 +489,23 @@ async def test_entry_records_report_fees_and_gap_exposure(broker: MockBroker) ->
     assessment = manager._decision_fields(req, "APPROVED", None, None, validation)["proposal"]["assessment"]
     assert assessment["gap_exposure"] == "416.50"
     assert Decimal(assessment["estimated_costs"]) == validation.estimated_costs > 0
+
+
+@pytest.mark.parametrize(
+    ("status", "filled", "broker_id", "expected"),
+    [
+        ("FILLED", "10", "1", "FILLED"),
+        ("PARTIAL", "4", "1", "PARTIAL"),
+        ("WORKING", "4", "1", "PARTIAL"),
+        ("WORKING", "0", "1", "WORKING"),
+        ("REJECTED", "0", "1", "REJECTED"),
+        ("ERROR", "0", "1", "UNKNOWN"),
+        ("ERROR", "0", "", "FAILED"),
+    ],
+)
+def test_entry_outcome(status, filled, broker_id, expected):
+    result = OrderResult(
+        trade_id=uuid.uuid4(), broker_order_id=broker_id, status=status,
+        filled_quantity=Decimal(filled), avg_fill_price=Decimal("0"), timestamp=datetime.now(UTC),
+    )
+    assert entry_outcome(result) == expected

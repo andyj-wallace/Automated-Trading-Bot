@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.api.v1 import signals, symbols, trades, trading
 from app.brokers.base import BrokerConnectionInfo, OrderResult
 from app.core.execution.entry_inputs import EntryInputError
+from app.core.execution.order_entry import EntryStateUnknownError
 from app.core.execution.order_manager import CloseOutcome
 from app.core.risk.growth import GrowthPolicy
 from app.core.risk.manager import RiskManager, RiskRejectionError
@@ -58,7 +59,7 @@ def env(monkeypatch):
     cache = FakeCache()
     order_manager = SimpleNamespace(
         close_position=AsyncMock(return_value=CloseOutcome.CLOSED),
-        submit_order=AsyncMock(),
+        submit_order=AsyncMock(return_value=(None, _broker_result())),
         wait_for_entries_idle=AsyncMock(return_value=True),
         adopt_entry_fill=AsyncMock(return_value=True),
     )
@@ -226,6 +227,14 @@ def test_manual_close_maps_outcome(env, outcome, status):
         assert resp.json()["data"]["symbol"] == "AAPL"
     else:
         assert resp.json()["error"]["code"] == outcome.value
+
+
+def _broker_result(status="FILLED", filled="10", broker_id="1", error=None) -> OrderResult:
+    return OrderResult(
+        trade_id=uuid.uuid4(), broker_order_id=broker_id, status=status,
+        filled_quantity=Decimal(filled), avg_fill_price=Decimal("150"), error_message=error,
+        timestamp=datetime.now(UTC),
+    )
 
 
 def _manual(env, **over):
@@ -397,3 +406,38 @@ def test_manual_order_refused_for_failed_mandatory_record_is_503(env, code):
     resp = _manual(env)
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == code
+
+
+@pytest.mark.parametrize(
+    ("result", "status_code", "outcome"),
+    [
+        (_broker_result("FILLED"), 201, "FILLED"),
+        (_broker_result("PARTIAL", "4"), 201, "PARTIAL"),
+        (_broker_result("WORKING", "0"), 202, "WORKING"),
+        (_broker_result("ERROR", "0"), 202, "UNKNOWN"),
+    ],
+)
+def test_manual_order_reports_the_broker_outcome(env, result, status_code, outcome):
+    env.monkeypatch.setattr(trades.TradeRepo, "get_by_id", AsyncMock(return_value=trade_row()))
+    env.engine.order_manager.submit_order.return_value = (None, result)
+    resp = _manual(env)
+    assert resp.status_code == status_code
+    assert resp.json()["data"]["broker_outcome"] == outcome
+
+
+def test_manual_order_rejected_by_the_broker_is_422(env):
+    env.engine.order_manager.submit_order.return_value = (
+        None, _broker_result("REJECTED", "0", error="no trading permissions")
+    )
+    resp = _manual(env)
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "ORDER_REJECTED"
+    assert "no trading permissions" in resp.json()["error"]["message"]
+
+
+def test_manual_order_with_unknown_state_is_202(env):
+    env.monkeypatch.setattr(trades.TradeRepo, "get_by_id", AsyncMock(return_value=trade_row()))
+    env.engine.order_manager.submit_order.side_effect = EntryStateUnknownError("gateway gone")
+    resp = _manual(env)
+    assert resp.status_code == 202
+    assert resp.json()["data"]["broker_outcome"] == "UNKNOWN"

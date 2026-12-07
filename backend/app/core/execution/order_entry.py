@@ -19,6 +19,19 @@ from app.monitoring.logger import error_logger, risk_logger, trading_logger
 NOT_LEADER = "NOT_LEADER: this process does not hold the engine lock"
 
 
+class EntryStateUnknownError(Exception):
+    """The entry call failed and the broker could not say whether the order arrived."""
+
+
+def entry_outcome(result: OrderResult) -> str:
+    """What the broker did with an entry: FILLED, PARTIAL, WORKING, REJECTED, UNKNOWN or FAILED."""
+    if result.filled_quantity > 0:
+        return "FILLED" if result.status == "FILLED" else "PARTIAL"
+    if result.status in ("WORKING", "REJECTED"):
+        return result.status
+    return "UNKNOWN" if result.broker_order_id else "FAILED"
+
+
 class OrderEntryMixin:
     """Entry-path methods mixed into OrderManager."""
 
@@ -104,6 +117,8 @@ class OrderEntryMixin:
                 state_unknown = True
             if order_result is not None:
                 broker_error = None
+        if order_result is not None and order_result.status == "ERROR" and order_result.broker_order_id:
+            state_unknown = True  # the broker has the order but reports a status we can't read
         if order_result is None:
             order_result = OrderResult(
                 trade_id=request.trade_id,
@@ -124,8 +139,8 @@ class OrderEntryMixin:
         order_result: OrderResult,
         broker_request: OrderRequest,
         state_unknown: bool,
-    ) -> bool:
-        """Record a filled (in full or in part), working, unknown or rejected entry; return True if it filled."""
+    ) -> tuple[bool, OrderResult]:
+        """Record the entry; return whether it filled and the result as it stands after any cancel."""
         filled = order_result.filled_quantity > 0
         if self._session_factory:
             if filled:
@@ -173,7 +188,7 @@ class OrderEntryMixin:
                 )
             else:
                 await self._transition(request.trade_id, "CANCELLED")
-        return filled
+        return filled, order_result
 
     async def _settle_working_entry(
         self, request: TradeRequest, order_result: OrderResult
