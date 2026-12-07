@@ -12,10 +12,24 @@ from decimal import Decimal
 from app.brokers.base import OrderRequest, OrderResult
 from app.core.events import publish_system_alert
 from app.core.execution.entry_inputs import EntryInputError, Quote
+from app.core.risk.exposure import reserved_risk
 from app.core.risk.manager import RiskRejectionError, TradeRequest, ValidationResult
 from app.monitoring.logger import error_logger, risk_logger, trading_logger
 
 NOT_LEADER = "NOT_LEADER: this process does not hold the engine lock"
+
+
+class EntryStateUnknownError(Exception):
+    """The entry call failed and the broker could not say whether the order arrived."""
+
+
+def entry_outcome(result: OrderResult) -> str:
+    """What the broker did with an entry: FILLED, PARTIAL, WORKING, REJECTED, UNKNOWN or FAILED."""
+    if result.filled_quantity > 0:
+        return "FILLED" if result.status == "FILLED" else "PARTIAL"
+    if result.status in ("WORKING", "REJECTED"):
+        return result.status
+    return "UNKNOWN" if result.broker_order_id else "FAILED"
 
 
 class OrderEntryMixin:
@@ -41,7 +55,7 @@ class OrderEntryMixin:
                 extra={"trade_id": str(request.trade_id), "symbol": symbol},
             )
             raise RiskRejectionError(reason=reason, request=request)
-        current_aggregate_risk = sum((t.risk_amount for t in active_trades), Decimal("0"))
+        current_aggregate_risk = sum((reserved_risk(t) for t in active_trades), Decimal("0"))
         validation = self._risk_manager.validate(request, current_aggregate_risk)
         position_value = request.quantity * request.entry_price + sum(
             (
@@ -103,6 +117,8 @@ class OrderEntryMixin:
                 state_unknown = True
             if order_result is not None:
                 broker_error = None
+        if order_result is not None and order_result.status == "ERROR" and order_result.broker_order_id:
+            state_unknown = True  # the broker has the order but reports a status we can't read
         if order_result is None:
             order_result = OrderResult(
                 trade_id=request.trade_id,
@@ -123,8 +139,8 @@ class OrderEntryMixin:
         order_result: OrderResult,
         broker_request: OrderRequest,
         state_unknown: bool,
-    ) -> bool:
-        """Record a filled (in full or in part), working, unknown or rejected entry; return True if it filled."""
+    ) -> tuple[bool, OrderResult]:
+        """Record the entry; return whether it filled and the result as it stands after any cancel."""
         filled = order_result.filled_quantity > 0
         if self._session_factory:
             if filled:
@@ -172,7 +188,7 @@ class OrderEntryMixin:
                 )
             else:
                 await self._transition(request.trade_id, "CANCELLED")
-        return filled
+        return filled, order_result
 
     async def _settle_working_entry(
         self, request: TradeRequest, order_result: OrderResult
@@ -248,6 +264,25 @@ class OrderEntryMixin:
         *,
         context: str,
         exclude_order_ids: frozenset[str] = frozenset(),
+        leg: str | None = None,
+    ) -> tuple[OrderResult | None, BaseException | None]:
+        """Send an order with retries; a stop or exit (`leg`) also gets a best-effort intent record."""
+        intent_id = await self._open_intent(broker_request, leg) if leg else None
+        try:
+            result, error = await self._place_attempts(broker_request, context, exclude_order_ids)
+        except Exception as exc:
+            if intent_id is not None:  # an attempt may already be at the broker: let the reconciler look
+                await self._finish_intent(intent_id, None, exc, state_unknown=True)
+            raise
+        if intent_id is not None:
+            await self._finish_intent(intent_id, result, error)
+        return result, error
+
+    async def _place_attempts(
+        self,
+        broker_request: OrderRequest,
+        context: str,
+        exclude_order_ids: frozenset[str],
     ) -> tuple[OrderResult | None, BaseException | None]:
         """
         Call broker.place_order() with retry on transient failures.

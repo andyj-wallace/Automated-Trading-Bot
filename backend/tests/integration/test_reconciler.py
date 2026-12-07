@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.brokers.mock.client import MockBroker
+from app.core.execution.order_entry import EntryStateUnknownError
 from app.core.execution.order_manager import CloseOutcome, OrderManager
 from app.core.execution.reconciler import Reconciler, ReconcileReport
 from app.core.readiness import EntryReadiness
@@ -550,7 +551,7 @@ async def test_entry_with_unknown_broker_state_stays_submitted_until_reconciled(
     broker.raise_after_next_order = True  # the order reaches the broker, then the call raises
     broker.find_order_by_ref = lookup_down  # and asking "did it arrive?" fails too
     req = _request()
-    with pytest.raises(ConnectionError):
+    with pytest.raises(EntryStateUnknownError):
         await manager.submit_order(req)
 
     assert (await _get(session_factory, req.trade_id)).status == TradeStatus.SUBMITTED

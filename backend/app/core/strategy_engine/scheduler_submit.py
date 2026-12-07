@@ -10,6 +10,7 @@ from app.brokers.base import PriceBar
 from app.core import market_calendar
 from app.core.events import publish_system_alert
 from app.core.execution.entry_inputs import QUOTE_CODES, EntryInputError
+from app.core.execution.order_entry import EntryStateUnknownError, entry_outcome
 from app.core.risk.manager import RiskRejectionError, TradeRequest
 from app.core.strategy_engine.base import RiskParams, Signal
 from app.db.models.trade import TradeStatus
@@ -164,6 +165,10 @@ class SchedulerSubmitMixin:
                 stop_loss_price=signal.stop_loss_price,
             )
             quantity = await strategy.calculate_position_size(risk_params)
+        if quantity and quantity > 0 and signal.stop_loss_price:
+            quantity = self._risk_manager.fit_quantity(
+                quantity, account_balance, signal.entry_price or current_price, signal.stop_loss_price
+            )
 
         if not quantity or quantity <= 0:
             trading_logger.info(
@@ -185,14 +190,21 @@ class SchedulerSubmitMixin:
             take_profit_price=signal.take_profit_price,
             submit_stop_to_broker=signal.submit_stop_to_broker,
             exit_deadline=signal.exit_deadline,
+            input_refs={
+                "signal_id": str(signal_id),
+                "strategy_type": type(strategy).__name__,
+                "strategy_config_sha256": self._config_hashes.get(strategy_id, ""),
+            },
         )
 
         try:
-            await self._order_manager.submit_order(request)
+            _, result = await self._order_manager.submit_order(request)
         except RiskRejectionError as exc:
             code = exc.reason.split(":", 1)[0]
             outcome = NOT_READY if code in _WAIT_CODES else "RISK_REJECTED"
             await self._set_outcome(signal_id, outcome, detail=exc.reason)
+        except EntryStateUnknownError as exc:
+            await self._set_outcome(signal_id, "UNKNOWN", detail=str(exc), trade_id=request.trade_id)
         except Exception as exc:
             trading_logger.warning(
                 "StrategyScheduler: order submission failed",
@@ -204,4 +216,6 @@ class SchedulerSubmitMixin:
             )
             await self._set_outcome(signal_id, "ORDER_FAILED", detail=str(exc))
         else:
-            await self._set_outcome(signal_id, "SUBMITTED", trade_id=request.trade_id)
+            outcome = entry_outcome(result)
+            detail = result.error_message if outcome in ("REJECTED", "FAILED", "UNKNOWN") else None
+            await self._set_outcome(signal_id, outcome, detail=detail, trade_id=request.trade_id)

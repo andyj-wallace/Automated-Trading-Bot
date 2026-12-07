@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.risk.exposure import reserved_risk
 from app.db.models.portfolio import PortfolioSnapshot
 from app.db.repositories.portfolio_repo import PortfolioRepo
 from app.db.repositories.trade_repo import TradeRepo
@@ -64,7 +65,7 @@ class MetricsCollector:
         open_trades = await trade_repo.get_active_trades()
 
         aggregate_risk = sum(
-            (t.risk_amount for t in open_trades), Decimal("0")
+            (reserved_risk(t) for t in open_trades), Decimal("0")
         )
         aggregate_risk_pct = (
             aggregate_risk / total_equity if total_equity > 0 else Decimal("0")
@@ -74,7 +75,7 @@ class MetricsCollector:
         max_per_trade = Decimal("0")
         if open_trades and total_equity > 0:
             max_per_trade = max(
-                t.risk_amount / total_equity for t in open_trades
+                reserved_risk(t) / total_equity for t in open_trades
             )
 
         snapshot = PortfolioSnapshot(

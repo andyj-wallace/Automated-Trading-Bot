@@ -45,6 +45,7 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.risk.exposure import reserved_risk
 from app.db.repositories.trade_repo import TradeRepo
 from app.monitoring.logger import risk_logger
 
@@ -155,7 +156,7 @@ class RiskMonitor:
         open_trades = await repo.get_active_trades()
 
         aggregate_risk = sum(
-            (t.risk_amount for t in open_trades), Decimal("0")
+            (reserved_risk(t) for t in open_trades), Decimal("0")
         )
         aggregate_pct = (
             aggregate_risk / account_balance if account_balance > 0 else Decimal("0")

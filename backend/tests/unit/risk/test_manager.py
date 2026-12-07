@@ -20,6 +20,7 @@ from app.core.risk.manager import (
     TradeRequest,
 )
 from app.core.risk.monitor import RiskMonitor, RiskMonitorConfig
+from app.db.models.trade import TradeStatus
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -400,6 +401,11 @@ def test_portfolio_max_at_hard_limit_is_valid() -> None:
 class FakeTrade:
     def __init__(self, risk_amount: Decimal) -> None:
         self.risk_amount = risk_amount
+        self.status = TradeStatus.OPEN
+        self.quantity = Decimal("0")
+        self.filled_quantity = None
+        self.entry_price = self.stop_loss_price = Decimal("0")
+        self.entry_fill_price = self.current_stop_price = None
 
 
 class FakeTradeRepo:

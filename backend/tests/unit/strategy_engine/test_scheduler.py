@@ -10,12 +10,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.brokers.base import PriceBar
+from app.brokers.base import OrderResult, PriceBar
 from app.core.execution.entry_inputs import EntryInputs
 from app.core.execution.order_close import CloseOutcome
+from app.core.execution.order_entry import EntryStateUnknownError
 from app.core.market_calendar import ET
+from app.core.risk.costs import PLANS, CostModel
 from app.core.risk.growth import GrowthPolicy
-from app.core.risk.manager import RiskRejectionError
+from app.core.risk.manager import RiskManager, RiskRejectionError
 from app.core.strategy_engine.base import Signal
 from app.core.strategy_engine.scheduler import (
     _CONSECUTIVE_MISS_ESCALATION_THRESHOLD,
@@ -109,6 +111,8 @@ def _make(clock_now=MONDAY_11AM, **kwargs):
         **kwargs,
     )
     sched._broker.is_connected = lambda: True
+    sched._risk_manager.fit_quantity = lambda quantity, *_: quantity
+    sched._order_manager.submit_order.return_value = (None, _broker_result())
     sched._broker.get_account_summary = AsyncMock(
         return_value=SimpleNamespace(net_liquidation=Decimal("100000"))
     )
@@ -116,6 +120,14 @@ def _make(clock_now=MONDAY_11AM, **kwargs):
     sched._fetch_db_bars = AsyncMock(return_value=[_bar(FRIDAY)])
     sched._signals = signals
     return sched
+
+
+def _broker_result(status="FILLED", filled="10", broker_id="1", error=None) -> OrderResult:
+    return OrderResult(
+        trade_id=uuid.uuid4(), broker_order_id=broker_id, status=status,
+        filled_quantity=Decimal(filled), avg_fill_price=Decimal("150"), error_message=error,
+        timestamp=datetime.now(UTC),
+    )
 
 
 def _buy_strategy(quantity=10):
@@ -234,7 +246,7 @@ async def test_always_buy_submits_once_across_three_cycles():
     sched._order_manager.submit_order.assert_awaited_once()
     assert len(sched._signals.claims) == 3
     assert sched._signals.claims[0]["bar_date"] == FRIDAY
-    assert sched._signals.outcomes[0][0] == "SUBMITTED"
+    assert sched._signals.outcomes[0][0] == "FILLED"
     assert sched._signals.outcomes[0][2] is not None
 
 
@@ -582,6 +594,55 @@ async def test_exit_deadline_flows_into_trade_request():
     await _run(sched, strategy)
     request = sched._order_manager.submit_order.await_args.args[0]
     assert request.exit_deadline == deadline
+
+
+async def test_trade_request_carries_signal_and_strategy_config_refs():
+    sched = _make()
+    strategy = _buy_strategy()
+    sched._config_hashes[STRATEGY_ID] = "c" * 64
+    await _run(sched, strategy)
+    refs = sched._order_manager.submit_order.await_args.args[0].input_refs
+    assert refs["strategy_config_sha256"] == "c" * 64
+    assert refs["signal_id"]
+    assert refs["strategy_type"] == type(strategy).__name__
+
+
+async def test_strategy_size_is_shrunk_so_fees_fit_inside_one_percent():
+    sched = _make()
+    sched._risk_manager = RiskManager(cost_model=CostModel(PLANS["ibkr_fixed"], Decimal("5")))
+    await _run(sched, _buy_strategy(quantity=200))  # 200 x $5 is exactly 1% of 100k before fees
+    request = sched._order_manager.submit_order.await_args.args[0]
+    assert request.quantity == sched._risk_manager.max_quantity(
+        Decimal("100000"), Decimal("150"), Decimal("145")
+    )
+    assert request.quantity < 200
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome", "detail"),
+    [
+        (_broker_result("REJECTED", "0", error="no permissions"), "REJECTED", "no permissions"),
+        (_broker_result("WORKING", "0"), "WORKING", None),
+        (_broker_result("PARTIAL", "4"), "PARTIAL", None),
+        (_broker_result("ERROR", "0"), "UNKNOWN", None),
+    ],
+)
+async def test_signal_log_shows_what_the_broker_did(result, outcome, detail):
+    sched = _make()
+    sched._order_manager.submit_order.return_value = (None, result)
+    await _run(sched, _buy_strategy())
+    recorded, recorded_detail, trade_id = sched._signals.outcomes[0]
+    assert (recorded, recorded_detail) == (outcome, detail)
+    assert trade_id is not None
+
+
+async def test_uncertain_submission_is_logged_unknown_with_its_trade():
+    sched = _make()
+    sched._order_manager.submit_order.side_effect = EntryStateUnknownError("gateway gone")
+    await _run(sched, _buy_strategy())
+    recorded, _, trade_id = sched._signals.outcomes[0]
+    assert recorded == "UNKNOWN"
+    assert trade_id is not None
 
 
 async def test_invalidate_bars_returns_new_bars_same_day():

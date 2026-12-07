@@ -157,6 +157,22 @@ class MaskingFilter(logging.Filter):
 # ---------------------------------------------------------------------------
 
 
+class CheckedFileHandler(logging.FileHandler):
+    """Append-only file handler that syncs each record to disk and raises when it can't."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        if self.stream is not None:
+            os.fsync(self.stream.fileno())
+
+    def handleError(self, record: logging.LogRecord) -> None:  # noqa: N802
+        raise  # called inside emit()'s except block: re-raise the write error, don't print it
+
+
+class AuditWriteError(RuntimeError):
+    """The audit log could not be written."""
+
+
 def _make_file_handler(log_path: str, level: int, rotating: bool = True) -> logging.Handler:
     """Build a JSON, masking file handler (rotating at 10 MB x 5, or append-only)."""
     if rotating:
@@ -167,7 +183,7 @@ def _make_file_handler(log_path: str, level: int, rotating: bool = True) -> logg
             encoding="utf-8",
         )
     else:
-        handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+        handler = CheckedFileHandler(log_path, mode="a", encoding="utf-8")
     handler.setLevel(level)
     handler.setFormatter(JsonFormatter())
     handler.addFilter(MaskingFilter())

@@ -371,14 +371,6 @@ Not bugs:
 
 Everything here runs on the paper account. Settings are in `.env.example`; terms are explained in the README's Growth mode section.
 
-### 0. Repair execution and deterministic authorization
-
-The November 13 review passed 823 backend unit tests, backend lint, frontend lint and the frontend build/type check. Focused mock probes still reproduced the failures below. Add regression coverage for the invariants as each is fixed; passing existing tests is insufficient for live approval.
-
-- [ ] **P1 / AR-06 — Persist authorization and dispatch durably.** Replace logging-only audit success with checked durable proposal, authorization and order-intent records plus a transactional outbox. Record fills and reconciliation outcomes incrementally, with versioned input references. Preserve existing immutable audit columns and append subsequent facts. Done when failed mandatory persistence prevents dispatch and restart/retry recovers intent without duplicate execution; exercise actual handler I/O failure, not only a mocked logger method.
-- [ ] **P1 / AR-07 — Budget all-in loss and actual exposure.** Include estimated entry/exit friction and execution headroom when sizing within the existing fixed 1% ceiling. Maintain current exposure separately from immutable approved risk, including adverse fills and late executions. Done when the $1,000/$10 planned-risk/$1.34 friction case is resized or rejected to meet the all-in modeled budget; report gap risk separately. Entry restrictions must never block an exit because of fees, settlement or day-trade rules.
-- [ ] **P2 / AR-10 (broker outcomes) — Report broker outcomes accurately.** `scheduler_submit.py` records SUBMITTED whenever submission returns without raising, including REJECTED/ERROR results; the manual route can return HTTP 201 for the cancelled trade. Inspect the broker outcome and expose accepted, working, partial, rejected, unknown and filled states to the signal log and API/UI. Done when clean broker rejection and uncertain submission produce truthful outcomes without weakening successful-order behavior.
-
 ### 1. Make historical and paper validation representative
 
 - [ ] **P1 / AR-08 — Share simulation and execution policy.** In `backtesting/engine.py`, `portfolio_engine.py` and `backtesting_helpers.py`, apply aggregate capital/cash reservations, growth-universe and position constraints, settlement and relevant exit rules, including signal exits. Advance portfolio slots on a shared calendar. Done when two simultaneous 40-share/$25 positions cannot consume about $2,001 on $1,000, and matching simulated/execution proposals produce explainable equivalent authorization decisions.

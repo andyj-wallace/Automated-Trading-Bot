@@ -71,7 +71,7 @@ async def _settle_entry(
     ref = f"{trade.id}:entry"
     try:
         order = await broker.find_order_by_ref(ref)
-        if order is not None and order.status == "WORKING":
+        if order is not None and not order.is_terminal:  # includes a status the bot can't read
             cancelled = await order_manager.cancel_order(order.broker_order_id)
             if not cancelled:
                 return "ENTRY_CANCEL_FAILED"

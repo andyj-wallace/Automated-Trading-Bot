@@ -9,13 +9,17 @@ Verifies the full Checkpoint requirement:
   (5) failed post-confirmation audit write escalates to error.log
 """
 
+import asyncio
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.brokers.base import OrderResult
 from app.brokers.mock.client import MockBroker
+from app.core.execution.order_entry import EntryStateUnknownError, entry_outcome
 from app.core.execution.order_manager import OrderManager
 from app.core.risk.manager import RiskManager, RiskRejectionError, TradeRequest
 
@@ -246,9 +250,10 @@ async def test_failed_post_confirmation_audit_escalates_to_error_log(
         patch("app.core.execution.order_manager.error_logger") as mock_error,
     ):
         mock_audit.info.side_effect = audit_side_effect
-        with pytest.raises(OSError, match="disk full"):
-            await manager.submit_order(req)
+        # The order is already at the broker: carry on so its outcome and stop are recorded.
+        _, result = await manager.submit_order(req)
 
+    assert result.status == "FILLED"
     mock_error.critical.assert_called_once()
     call_extra = mock_error.critical.call_args.kwargs["extra"]
     assert call_extra["trade_id"] == str(req.trade_id)
@@ -352,9 +357,10 @@ class TestOrderRetry:
         broker.place_order = fails
         broker.find_order_by_ref = lookup_fails
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(EntryStateUnknownError) as exc:
             await retrying_manager.submit_order(_request())
 
+        assert isinstance(exc.value.__cause__, ConnectionError)
         assert calls["n"] == 1  # the first order may be live; a retry could place a second
 
     @pytest.mark.asyncio
@@ -455,3 +461,51 @@ async def test_finalize_close_subtracts_commissions_from_pnl():
     args, kwargs = repo.finish_close.call_args
     assert args[2] == Decimal("1.28")  # (26 - 25) * 2 - 0.36 - 0.36
     assert kwargs["exit_commission"] == Decimal("0.36")
+
+
+async def test_cancelled_rejection_record_still_releases_the_entry_count(manager: OrderManager):
+    """A cancel during the rejection write must not leave flatten waiting on a phantom entry."""
+    manager._record_rejection = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await manager.submit_order(_request(quantity=Decimal("100000")))
+    assert await manager.wait_for_entries_idle(0.1)
+
+
+async def test_entry_records_report_fees_and_gap_exposure(broker: MockBroker) -> None:
+    from app.core.risk.costs import PLANS, CostModel
+
+    risk = RiskManager(cost_model=CostModel(PLANS["ibkr_tiered"], Decimal("5")))
+    manager = OrderManager(broker, risk, order_retry_attempts=1)
+    req = _request(
+        quantity=Decimal("17"), entry_price=Decimal("25"), stop_loss_price=Decimal("24.50"),
+        take_profit_price=Decimal("26.00"), account_balance=Decimal("1000"),
+    )
+    with patch("app.core.execution.order_manager.audit_logger") as mock_audit:
+        validation, _ = await manager.submit_order(req)
+
+    pre = next(c.kwargs["extra"] for c in mock_audit.info.call_args_list if c.args[0] == "PRE_SUBMISSION")
+    assert pre["gap_exposure"] == "416.50"
+    assert pre["estimated_costs"] == str(validation.estimated_costs)
+    assessment = manager._decision_fields(req, "APPROVED", None, None, validation)["proposal"]["assessment"]
+    assert assessment["gap_exposure"] == "416.50"
+    assert Decimal(assessment["estimated_costs"]) == validation.estimated_costs > 0
+
+
+@pytest.mark.parametrize(
+    ("status", "filled", "broker_id", "expected"),
+    [
+        ("FILLED", "10", "1", "FILLED"),
+        ("PARTIAL", "4", "1", "PARTIAL"),
+        ("WORKING", "4", "1", "PARTIAL"),
+        ("WORKING", "0", "1", "WORKING"),
+        ("REJECTED", "0", "1", "REJECTED"),
+        ("ERROR", "0", "1", "UNKNOWN"),
+        ("ERROR", "0", "", "FAILED"),
+    ],
+)
+def test_entry_outcome(status, filled, broker_id, expected):
+    result = OrderResult(
+        trade_id=uuid.uuid4(), broker_order_id=broker_id, status=status,
+        filled_quantity=Decimal(filled), avg_fill_price=Decimal("0"), timestamp=datetime.now(UTC),
+    )
+    assert entry_outcome(result) == expected

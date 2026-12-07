@@ -19,8 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.schemas import ManualTradeIn, TradeOut, err, ok
 from app.core.engine import TradingEngine
 from app.core.execution.entry_inputs import EntryInputError
+from app.core.execution.order_entry import EntryStateUnknownError, entry_outcome
 from app.core.execution.order_manager import CloseOutcome
-from app.core.risk.calculator import RiskCalculator
 from app.core.risk.growth import effective_equity
 from app.core.risk.manager import RiskRejectionError, TradeRequest
 from app.db.models.trade import TradeStatus
@@ -28,6 +28,9 @@ from app.db.repositories.trade_repo import TradeRepo
 from app.dependencies import get_db, get_leader_engine
 
 router = APIRouter(prefix="/trades", tags=["trades"])
+
+# Entry refusals the caller can retry later: another copy leads, or a mandatory record failed.
+_UNAVAILABLE_CODES = {"NOT_LEADER", "AUDIT_WRITE_FAILED", "JOURNAL_WRITE_FAILED"}
 
 
 @router.get("")
@@ -139,7 +142,7 @@ async def create_manual_trade(
     quantity = body.quantity
     if quantity is None:
         try:
-            quantity = RiskCalculator().max_quantity(balance, price, body.stop_loss_price)
+            quantity = engine.risk_manager.max_quantity(balance, price, body.stop_loss_price)
         except ValueError as exc:
             return JSONResponse(
                 status_code=422, content=err("INVALID_STOP_LOSS", str(exc))
@@ -147,7 +150,10 @@ async def create_manual_trade(
         if quantity < 1:
             return JSONResponse(
                 status_code=422,
-                content=err("RISK_LIMIT_EXCEEDED", "Stop is too wide for a 1-share position"),
+                content=err(
+                    "RISK_LIMIT_EXCEEDED",
+                    "Even 1 share would lose more than 1% of equity at the stop, fees included",
+                ),
             )
 
     request = TradeRequest(
@@ -160,18 +166,32 @@ async def create_manual_trade(
         account_balance=balance,
         strategy_id=None,
         take_profit_price=body.take_profit_price,
+        input_refs={"source": "manual"},
     )
     try:
-        await engine.order_manager.submit_order(request)
+        _, result = await engine.order_manager.submit_order(request)
+        outcome = entry_outcome(result)
     except RiskRejectionError as exc:
         code = exc.reason.split(":", 1)[0]
         return JSONResponse(
-            status_code=503 if code == "NOT_LEADER" else 422, content=err(code, exc.reason)
+            status_code=503 if code in _UNAVAILABLE_CODES else 422, content=err(code, exc.reason)
         )
+    except EntryStateUnknownError:
+        outcome = "UNKNOWN"
     except Exception as exc:
         return JSONResponse(status_code=502, content=err("ORDER_FAILED", str(exc)))
 
+    if outcome == "REJECTED":
+        return JSONResponse(
+            status_code=422,
+            content=err("ORDER_REJECTED", result.error_message or "IBKR rejected the order"),
+        )
+    if outcome == "FAILED":
+        return JSONResponse(
+            status_code=502, content=err("ORDER_FAILED", result.error_message or "order not sent")
+        )
     trade = await TradeRepo(db).get_by_id(request.trade_id)
-    return JSONResponse(
-        status_code=201, content=ok(jsonable_encoder(TradeOut.model_validate(trade)))
-    )
+    body = {**jsonable_encoder(TradeOut.model_validate(trade)), "broker_outcome": outcome}
+    # 201 once shares are bought; 202 while the order is working or its state is unknown.
+    status_code = 201 if outcome in ("FILLED", "PARTIAL") else 202
+    return JSONResponse(status_code=status_code, content=ok(body))

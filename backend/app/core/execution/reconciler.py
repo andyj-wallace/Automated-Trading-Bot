@@ -23,8 +23,11 @@ from uuid import UUID
 from app.brokers.base import BaseBroker, Execution
 from app.core import market_calendar
 from app.core.events import publish_system_alert
+from app.core.execution.order_journal import intent_outcome
+from app.db.models.execution_journal import OPEN_INTENT_STATUSES
 from app.db.models.trade import ExitReason, Trade, TradeDirection, TradeStatus
 from app.db.repositories.fill_repo import LegTotals
+from app.db.repositories.journal_repo import JournalRepo
 from app.db.repositories.trade_repo import TradeRepo
 from app.monitoring.logger import system_logger
 
@@ -72,7 +75,25 @@ class Reconciler:
         self._lock = asyncio.Lock()
 
     async def run_once(self) -> ReconcileReport:
-        """Apply every rule once; does nothing while the broker is disconnected."""
+        """Apply every rule once and record the run; does nothing while the broker is disconnected."""
+        started = self._clock()
+        report = await self._run()
+        await self._record_run(started, report)
+        return report
+
+    async def _record_run(self, started: datetime, report: ReconcileReport) -> None:
+        """Append this run to reconcile_runs; a failed write is logged, never raised."""
+        try:
+            async with self._session_factory() as session:
+                await JournalRepo(session).add_reconcile_run(
+                    started_at=started, finished_at=self._clock(), skipped=report.skipped,
+                    counts=dict(report.counts),
+                )
+                await session.commit()
+        except Exception:
+            system_logger.exception("Reconciler: run not recorded")
+
+    async def _run(self) -> ReconcileReport:
         report = ReconcileReport()
         if not self._broker.is_connected():
             report.skipped = "broker disconnected"
@@ -142,10 +163,56 @@ class Reconciler:
             self._zero_seen &= active_ids
 
             await self._flag_unmanaged(positions, active, recent_closed, now, report)
+            try:
+                await self._resolve_intents(now, report)
+            except Exception:
+                system_logger.exception("Reconciler: resolving order intents failed")
 
         if report.counts:
             system_logger.info("Reconciler run", extra={"actions": dict(report.counts)})
         return report
+
+    async def _resolve_intents(self, now: datetime, report: ReconcileReport) -> None:
+        """Settle order intents a crash or failed write left open; this never sends an order."""
+        async with self._session_factory() as session:
+            intents = await JournalRepo(session).open_intents(now - MIN_AGE)
+        for intent in intents:
+            try:
+                found = await self._broker.find_order_by_ref(intent.order_ref)
+            except Exception:
+                system_logger.warning(
+                    "Reconciler: order lookup failed; intent left open",
+                    extra={"intent_id": str(intent.id), "order_ref": intent.order_ref},
+                )
+                continue
+            if found is not None and intent.leg != "ENTRY":
+                # Stops and exits reuse one ref; an order another intent already holds isn't this one's.
+                async with self._session_factory() as session:
+                    siblings = await JournalRepo(session).intents_for(intent.trade_id)
+                if any(i.id != intent.id and i.order_ref == intent.order_ref
+                       and i.broker_order_id == found.broker_order_id for i in siblings):
+                    found = None
+            from_statuses = OPEN_INTENT_STATUSES
+            if found is not None:
+                status, fields = intent_outcome(found, None)
+                key = "intent_found"
+            elif intent.status == "PENDING":
+                status, fields, key = "ABANDONED", {"detail": "never sent"}, "intent_abandoned"
+                from_statuses = ("PENDING",)  # its sender may have just marked it SENDING
+            elif now - intent.updated_at >= SUBMITTED_TIMEOUT:
+                detail = "no order with this ref at IBKR"
+                if market_calendar.trading_date(intent.updated_at) < market_calendar.trading_date(now):
+                    detail += "; IBKR only reports today's orders, so check IBKR by hand"
+                status, fields, key = "NOT_FOUND", {"detail": detail}, "intent_not_found"
+            else:
+                continue
+            async with self._session_factory() as session:
+                changed = await JournalRepo(session).set_intent(
+                    intent.id, status, from_statuses=from_statuses, **fields
+                )
+                await session.commit()
+            if changed:
+                report.add(key)
 
     # ------------------------------------------------------------------
     # Per-trade rules
@@ -176,8 +243,8 @@ class Reconciler:
             return
         entry = await self._broker.find_order_by_ref(f"{trade.id}:entry")
 
-        if entry is not None and entry.status in ("FILLED", "PARTIAL", "WORKING") and entry.filled_quantity > 0:
-            if entry.status == "WORKING":
+        if entry is not None and entry.status != "REJECTED" and entry.filled_quantity > 0:
+            if not entry.is_terminal:
                 await self._cancel_quietly(entry.broker_order_id)
             fill = await self._broker.get_execution_summary(f"{trade.id}:entry") or entry
             if await self._order_manager.adopt_entry_fill(trade.id, fill):
@@ -189,7 +256,7 @@ class Reconciler:
                 await self._cancel_trade(trade.id, report, "pending_cancelled")
             return
 
-        if entry is not None and entry.status == "WORKING":
+        if entry is not None and not entry.is_terminal:
             if age >= SUBMITTED_TIMEOUT and self._is_market_open():
                 await self._cancel_quietly(entry.broker_order_id)
                 report.add("entry_working_cancelled")

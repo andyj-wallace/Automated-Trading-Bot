@@ -23,12 +23,13 @@ carries the only mutable state involved in validate().
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.risk.calculator import RiskCalculator, RiskValidationError
 from app.core.risk.circuit_breaker import CircuitBreaker
@@ -64,6 +65,7 @@ class TradeRequest(BaseModel):
     take_profit_price: Decimal | None = None  # strategy suggestion; optional
     submit_stop_to_broker: bool = False  # opt-in per-strategy flag
     exit_deadline: datetime | None = None  # day trades: close at this time if still open
+    input_refs: dict[str, str] = Field(default_factory=dict)  # signal, bar date, config hash
 
 
 class ValidationResult(BaseModel):
@@ -81,6 +83,8 @@ class ValidationResult(BaseModel):
     account_balance_at_entry: Decimal  # snapshot at time of validation
     take_profit_price: Decimal
     reward_to_risk_ratio: Decimal
+    estimated_costs: Decimal = Decimal("0")  # round-trip fees and slippage, when a cost model is set
+    gap_exposure: Decimal = Decimal("0")  # value still at stake below the stop if the price gaps past it
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +154,43 @@ class RiskManager:
         self._max_breakeven_win_rate = max_breakeven_win_rate
         self._growth = growth
 
+    def policy(self) -> dict:
+        """The settings this manager judges entries by, as JSON-ready strings."""
+        cost, growth = self._cost_model, self._growth
+        return {
+            "max_risk_pct": str(MAX_RISK_PCT),
+            "min_reward_to_risk": str(self._min_reward_to_risk),
+            "max_portfolio_risk_pct": str(self._max_portfolio_risk_pct),
+            "max_breakeven_win_rate": str(self._max_breakeven_win_rate),
+            "cost_model": None if cost is None else {
+                **{k: str(v) for k, v in asdict(cost.plan).items()},
+                "slippage_bps": str(cost.slippage_bps),
+            },
+            "growth": None if growth is None else {
+                "enabled": growth.enabled,
+                "exit_equity": str(growth.exit_equity),
+                "max_open_positions": growth.max_open_positions,
+                "universe": sorted(growth.universe),
+            },
+        }
+
+    def max_quantity(
+        self, account_balance: Decimal, entry_price: Decimal, stop_loss_price: Decimal
+    ) -> int:
+        """Most shares whose loss at the stop, fees and slippage included, stays within 1%."""
+        return self._calculator.max_quantity(
+            account_balance, entry_price, stop_loss_price, self._cost_model
+        )
+
+    def fit_quantity(
+        self, quantity: int, account_balance: Decimal, entry_price: Decimal, stop_loss_price: Decimal
+    ) -> int:
+        """Shrink a proposed size to the all-in 1% budget; invalid inputs are left for validate()."""
+        try:
+            return min(quantity, self.max_quantity(account_balance, entry_price, stop_loss_price))
+        except RiskValidationError:
+            return quantity
+
     def validate(
         self,
         request: TradeRequest,
@@ -200,10 +241,8 @@ class RiskManager:
 
         # --- Gate 2: stop-loss must be below entry; compute 1% position ceiling ---
         try:
-            max_qty = self._calculator.max_quantity(
-                account_balance=request.account_balance,
-                entry_price=request.entry_price,
-                stop_loss_price=request.stop_loss_price,  # type: ignore[arg-type]
+            max_qty = self.max_quantity(
+                request.account_balance, request.entry_price, request.stop_loss_price  # type: ignore[arg-type]
             )
         except RiskValidationError as exc:
             self._reject(request, reason="INVALID_STOP_LOSS", detail=str(exc))
@@ -215,13 +254,17 @@ class RiskManager:
             stop_loss_price=request.stop_loss_price,  # type: ignore[arg-type]
         )
         max_allowed = request.account_balance * MAX_RISK_PCT
-        if risk_amount > max_allowed:
+        costs = (
+            Decimal("0") if self._cost_model is None
+            else self._cost_model.round_trip_cost(request.quantity, request.entry_price)
+        )
+        if risk_amount + costs > max_allowed:
             self._reject(
                 request,
                 reason="RISK_LIMIT_EXCEEDED",
                 detail=(
-                    f"risk_amount {risk_amount:.2f} exceeds 1% limit "
-                    f"({max_allowed:.2f}) for balance {request.account_balance:.2f}"
+                    f"risk_amount {risk_amount:.2f} plus estimated fees and slippage {costs:.2f} "
+                    f"exceeds 1% limit ({max_allowed:.2f}) for balance {request.account_balance:.2f}"
                 ),
             )
 
@@ -303,6 +346,8 @@ class RiskManager:
             account_balance_at_entry=request.account_balance,
             take_profit_price=take_profit_price,
             reward_to_risk_ratio=reward_to_risk,
+            estimated_costs=costs,
+            gap_exposure=request.quantity * request.stop_loss_price,  # type: ignore[operator]
         )
 
     # ------------------------------------------------------------------
