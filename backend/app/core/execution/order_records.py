@@ -43,7 +43,7 @@ class OrderRecordsMixin:
                 strategy_id=request.strategy_id,
                 exit_deadline=request.exit_deadline,
             )
-            await self._journal_pending(session, request, quote)
+            await self._journal_pending(session, request, quote, validation)
             await session.commit()
 
     async def _check_account_rules(self, request: TradeRequest, active_trades: list) -> None:

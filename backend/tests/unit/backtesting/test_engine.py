@@ -487,3 +487,17 @@ async def test_extra_bars_never_show_the_future() -> None:
     )
     # Both series share dates, so each step sees exactly as many SPY bars as its own history.
     assert strategy.extra_lengths == strategy.bar_lengths
+
+
+@pytest.mark.asyncio
+async def test_priced_backtest_shrinks_size_so_fees_fit_inside_one_percent() -> None:
+    """Same case as live: $1,000, $25 entry, $24.50 stop sizes 20 shares before fees, 17 after."""
+    from app.core.risk.costs import PLANS, CostModel
+
+    tiered = CostModel(PLANS["ibkr_tiered"], Decimal("5"))
+    engine = BacktestingEngine(
+        FixedLevelsBuyStrategy(), RiskManager(cost_model=tiered), slippage_pct=Decimal("0"),
+        cost_model=tiered,
+    )
+    result = await engine.run(_winner_bars(5, high=26.5), "SCHB", Decimal("1000"))
+    assert result.trades[0].quantity == 17

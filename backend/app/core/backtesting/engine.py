@@ -246,13 +246,15 @@ class BacktestingEngine:
             entry_price=raw_fill_price,
             stop_loss_price=signal.stop_loss_price or (raw_fill_price * Decimal("0.97")),
         )
-        quantity = await self._strategy.calculate_position_size(risk_params)
+        # Run through risk gates
+        stop = signal.stop_loss_price or (raw_fill_price * Decimal("0.97")).quantize(Decimal("0.01"))
+        quantity = self._risk_manager.fit_quantity(
+            await self._strategy.calculate_position_size(risk_params), balance, raw_fill_price, stop
+        )
         if quantity <= 0:
             signals_rejected += 1
             return None, signals_rejected
 
-        # Run through risk gates
-        stop = signal.stop_loss_price or (raw_fill_price * Decimal("0.97")).quantize(Decimal("0.01"))
         tp_hint = signal.take_profit_price
 
         request = TradeRequest(

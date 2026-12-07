@@ -161,8 +161,8 @@ async def test_entry_intent_resolved_elsewhere_refuses_the_entry(broker, session
     manager = _manager(broker, session_factory, cache)
     real_journal = manager._journal_pending
 
-    async def abandoned_at_once(session, request, quote):
-        await real_journal(session, request, quote)
+    async def abandoned_at_once(session, request, quote, validation=None):
+        await real_journal(session, request, quote, validation)
         intent = await JournalRepo(session).entry_intent(request.trade_id)
         await JournalRepo(session).set_intent(intent.id, "ABANDONED", detail="never sent")
 

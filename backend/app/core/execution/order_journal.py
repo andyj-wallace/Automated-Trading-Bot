@@ -16,7 +16,7 @@ import uuid
 
 from app.brokers.base import OrderRequest, OrderResult
 from app.core.execution.entry_inputs import Quote
-from app.core.risk.manager import RiskRejectionError, TradeRequest
+from app.core.risk.manager import RiskRejectionError, TradeRequest, ValidationResult
 from app.monitoring.logger import error_logger
 
 # Best-effort journal writes give up after this long so they can't delay an exit.
@@ -57,16 +57,26 @@ class OrderJournalMixin:
         }
 
     def _decision_fields(
-        self, request: TradeRequest, decision: str, reason: str | None, quote: Quote | None
+        self,
+        request: TradeRequest,
+        decision: str,
+        reason: str | None,
+        quote: Quote | None,
+        validation: ValidationResult | None = None,
     ) -> dict:
         policy = self._policy()
+        proposal = request.model_dump(mode="json", exclude={"input_refs"})
+        if validation is not None:
+            proposal["assessment"] = validation.model_dump(
+                mode="json", include={"risk_amount", "estimated_costs", "gap_exposure"}
+            )
         return {
             "trade_id": request.trade_id,
             "symbol": request.symbol,
             "strategy_id": request.strategy_id,
             "decision": decision,
             "reason": reason,
-            "proposal": request.model_dump(mode="json", exclude={"input_refs"}),
+            "proposal": proposal,
             "inputs": {
                 **(quote.audit_fields() if quote else {}),
                 "account_balance": str(request.account_balance),
@@ -78,12 +88,20 @@ class OrderJournalMixin:
             ).hexdigest(),
         }
 
-    async def _journal_pending(self, session, request: TradeRequest, quote: Quote | None) -> None:
+    async def _journal_pending(
+        self,
+        session,
+        request: TradeRequest,
+        quote: Quote | None,
+        validation: ValidationResult | None = None,
+    ) -> None:
         """Add the APPROVED decision and the ENTRY intent to the session creating the trade."""
         from app.db.repositories.journal_repo import JournalRepo
 
         journal = JournalRepo(session)
-        await journal.add_decision(**self._decision_fields(request, "APPROVED", None, quote))
+        await journal.add_decision(
+            **self._decision_fields(request, "APPROVED", None, quote, validation)
+        )
         await journal.add_intent(
             trade_id=request.trade_id, leg="ENTRY", order_ref=f"{request.trade_id}:entry",
             side=request.direction, quantity=request.quantity, order_type="MKT",

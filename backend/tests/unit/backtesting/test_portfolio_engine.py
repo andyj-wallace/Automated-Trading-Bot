@@ -450,3 +450,17 @@ async def test_portfolio_gap_and_fee_model_match_single_engine() -> None:
     trade = result.per_strategy[0].trades[0]
     assert trade.exit_price == apply_slippage(Decimal("23.0"), -1, slippage)
     assert result.combined_metrics.ending_balance == Decimal("1000") + result.combined_metrics.total_return
+
+
+@pytest.mark.asyncio
+async def test_priced_portfolio_backtest_shrinks_size_so_fees_fit_inside_one_percent() -> None:
+    from app.core.risk.costs import PLANS, CostModel
+    from tests.unit.backtesting.test_engine import FixedLevelsBuyStrategy, _winner_bars
+
+    tiered = CostModel(PLANS["ibkr_tiered"], Decimal("5"))
+    engine = PortfolioBacktestEngine(
+        RiskManager(cost_model=tiered), slippage_pct=Decimal("0"), cost_model=tiered
+    )
+    slot = PortfolioSlot(strategy=FixedLevelsBuyStrategy(), symbol="SCHB", bars=_winner_bars(5, high=26.5))
+    result = await engine.run([slot], account_balance=Decimal("1000"))
+    assert result.per_strategy[0].trades[0].quantity == 17

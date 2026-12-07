@@ -14,8 +14,9 @@ from app.brokers.base import PriceBar
 from app.core.execution.entry_inputs import EntryInputs
 from app.core.execution.order_close import CloseOutcome
 from app.core.market_calendar import ET
+from app.core.risk.costs import PLANS, CostModel
 from app.core.risk.growth import GrowthPolicy
-from app.core.risk.manager import RiskRejectionError
+from app.core.risk.manager import RiskManager, RiskRejectionError
 from app.core.strategy_engine.base import Signal
 from app.core.strategy_engine.scheduler import (
     _CONSECUTIVE_MISS_ESCALATION_THRESHOLD,
@@ -109,6 +110,7 @@ def _make(clock_now=MONDAY_11AM, **kwargs):
         **kwargs,
     )
     sched._broker.is_connected = lambda: True
+    sched._risk_manager.fit_quantity = lambda quantity, *_: quantity
     sched._broker.get_account_summary = AsyncMock(
         return_value=SimpleNamespace(net_liquidation=Decimal("100000"))
     )
@@ -593,6 +595,17 @@ async def test_trade_request_carries_signal_and_strategy_config_refs():
     assert refs["strategy_config_sha256"] == "c" * 64
     assert refs["signal_id"]
     assert refs["strategy_type"] == type(strategy).__name__
+
+
+async def test_strategy_size_is_shrunk_so_fees_fit_inside_one_percent():
+    sched = _make()
+    sched._risk_manager = RiskManager(cost_model=CostModel(PLANS["ibkr_fixed"], Decimal("5")))
+    await _run(sched, _buy_strategy(quantity=200))  # 200 x $5 is exactly 1% of 100k before fees
+    request = sched._order_manager.submit_order.await_args.args[0]
+    assert request.quantity == sched._risk_manager.max_quantity(
+        Decimal("100000"), Decimal("150"), Decimal("145")
+    )
+    assert request.quantity < 200
 
 
 async def test_invalidate_bars_returns_new_bars_same_day():

@@ -375,7 +375,6 @@ Everything here runs on the paper account. Settings are in `.env.example`; terms
 
 The November 13 review passed 823 backend unit tests, backend lint, frontend lint and the frontend build/type check. Focused mock probes still reproduced the failures below. Add regression coverage for the invariants as each is fixed; passing existing tests is insufficient for live approval.
 
-- [ ] **P1 / AR-07 — Budget all-in loss and actual exposure.** Include estimated entry/exit friction and execution headroom when sizing within the existing fixed 1% ceiling. Maintain current exposure separately from immutable approved risk, including adverse fills and late executions. Done when the $1,000/$10 planned-risk/$1.34 friction case is resized or rejected to meet the all-in modeled budget; report gap risk separately. Entry restrictions must never block an exit because of fees, settlement or day-trade rules.
 - [ ] **P2 / AR-10 (broker outcomes) — Report broker outcomes accurately.** `scheduler_submit.py` records SUBMITTED whenever submission returns without raising, including REJECTED/ERROR results; the manual route can return HTTP 201 for the cancelled trade. Inspect the broker outcome and expose accepted, working, partial, rejected, unknown and filled states to the signal log and API/UI. Done when clean broker rejection and uncertain submission produce truthful outcomes without weakening successful-order behavior.
 
 ### 1. Make historical and paper validation representative
