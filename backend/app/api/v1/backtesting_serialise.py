@@ -59,6 +59,7 @@ def _serialise_metrics(m: BacktestMetrics) -> dict:
         "signals_rejected": m.signals_rejected,
         "ending_balance": str(m.ending_balance),
         "total_commission_paid": str(m.total_commission_paid),
+        "rejections": m.rejections,
     }
 
 

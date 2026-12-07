@@ -373,9 +373,8 @@ Everything here runs on the paper account. Settings are in `.env.example`; terms
 
 ### 1. Make historical and paper validation representative
 
-- [ ] **P1 / AR-08 — Share simulation and execution policy.** In `backtesting/engine.py`, `portfolio_engine.py` and `backtesting_helpers.py`, apply aggregate capital/cash reservations, growth-universe and position constraints, settlement and relevant exit rules, including signal exits. Advance portfolio slots on a shared calendar. Done when two simultaneous 40-share/$25 positions cannot consume about $2,001 on $1,000, and matching simulated/execution proposals produce explainable equivalent authorization decisions.
 - [ ] **P1 / AR-09 — Add an isolated virtual paper ledger.** Keep `TRADING_CAPITAL_LIMIT`'s existing sizing-cap meaning; add explicit experimental cash/equity accounting for small-account certification. Include realized/unrealized P&L, fees, reservations and settlement. Done when a $100 experiment losing $10 has $90 of experimental equity even if broker paper equity remains near $1 million, and subsequent sizing/cash checks use that ledger.
-- [ ] **P2 / AR-10 (metrics) — Correct metrics and chronological validation.** Build marked-to-market equity returns for drawdown and Sharpe in `backtesting/metrics.py`. Extend `walk_forward.py` with rolling evaluations, prior-history warm-up, extra-symbol history and consistent cost settings. Separate training/tuning from untouched evaluation data; use purging/embargo where overlapping labels require it. Done when sparse samples are inconclusive, regime-filter inputs are present, and statistics use their documented sampling period.
+- [ ] **P2 / AR-10 (metrics) — Correct metrics and chronological validation.** Build marked-to-market equity returns for drawdown and Sharpe in `backtesting/metrics.py`. Extend `walk_forward.py` with rolling evaluations, prior-history warm-up, extra-symbol history and the same cost settings and exit rules as the backtest API. Separate training/tuning from untouched evaluation data; use purging/embargo where overlapping labels require it. Done when sparse samples are inconclusive, regime-filter inputs are present, and statistics use their documented sampling period.
 
 ### 2. Validate growth mode on paper
 
@@ -428,7 +427,7 @@ Fill accounting and reconciliation are done; the order-state and fill-journal co
 
 ## Strategy families (after the validation gates)
 
-Implements the strategy ideas in the Backlog below. Start only after "Before live money" sections 0 and 1 are done: a new strategy is worthless if backtests can't be trusted. Everything ships **disabled** (seeding already creates a disabled row per registered type) and is enabled on paper only after its backtest passes.
+Implements the strategy ideas in the Backlog below. Start only after "Before live money" section 1 is done: a new strategy is worthless if backtests can't be trusted. Everything ships **disabled** (seeding already creates a disabled row per registered type) and is enabled on paper only after its backtest passes.
 
 Order is by what each family needs. Phases 1 and 2 fit the engine as it is. Phases 3 and 4 need things that were forbidden until now (shorting, options), so they are built only behind off-by-default switches; see "Gating rules for phases 3 and 4".
 

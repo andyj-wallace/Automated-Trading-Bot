@@ -55,6 +55,7 @@ from decimal import Decimal
 from app.brokers.base import PriceUpdate
 from app.core import market_calendar
 from app.core.events import publish_system_alert
+from app.core.risk.shared_rules import trailed_stop
 from app.core.tasks import PeriodicTask, spawn
 from app.db.models.trade import Trade
 from app.monitoring.logger import system_logger, trading_logger
@@ -301,17 +302,10 @@ class PositionMonitor:
         if not self._trailing_stop_enabled or tracked.direction != "BUY":
             return
 
-        r = tracked.entry_price - tracked.initial_stop_loss_price
-        if r <= 0:
-            return  # degenerate stop — nothing to measure profit against
-
-        favorable_move = price - tracked.entry_price
-        if favorable_move < r * self._trailing_activation_r:
-            return
-
-        candidate_stop = price - (r * self._trailing_distance_r)
-        if candidate_stop > tracked.stop_loss_price:
-            tracked.stop_loss_price = candidate_stop
+        tracked.stop_loss_price = trailed_stop(
+            tracked.entry_price, tracked.initial_stop_loss_price, tracked.stop_loss_price, price,
+            self._trailing_activation_r, self._trailing_distance_r,
+        )
 
     def _maybe_persist_stop(self, tracked: _TrackedTrade) -> None:
         """Start a background write of the trailed stop once it has risen by at least 0.1R."""
