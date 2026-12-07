@@ -20,7 +20,6 @@ from app.api.v1.schemas import ManualTradeIn, TradeOut, err, ok
 from app.core.engine import TradingEngine
 from app.core.execution.entry_inputs import EntryInputError
 from app.core.execution.order_manager import CloseOutcome
-from app.core.risk.calculator import RiskCalculator
 from app.core.risk.growth import effective_equity
 from app.core.risk.manager import RiskRejectionError, TradeRequest
 from app.db.models.trade import TradeStatus
@@ -142,7 +141,7 @@ async def create_manual_trade(
     quantity = body.quantity
     if quantity is None:
         try:
-            quantity = RiskCalculator().max_quantity(balance, price, body.stop_loss_price)
+            quantity = engine.risk_manager.max_quantity(balance, price, body.stop_loss_price)
         except ValueError as exc:
             return JSONResponse(
                 status_code=422, content=err("INVALID_STOP_LOSS", str(exc))
@@ -150,7 +149,10 @@ async def create_manual_trade(
         if quantity < 1:
             return JSONResponse(
                 status_code=422,
-                content=err("RISK_LIMIT_EXCEEDED", "Stop is too wide for a 1-share position"),
+                content=err(
+                    "RISK_LIMIT_EXCEEDED",
+                    "Even 1 share would lose more than 1% of equity at the stop, fees included",
+                ),
             )
 
     request = TradeRequest(

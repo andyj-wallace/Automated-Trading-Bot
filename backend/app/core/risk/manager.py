@@ -83,6 +83,8 @@ class ValidationResult(BaseModel):
     account_balance_at_entry: Decimal  # snapshot at time of validation
     take_profit_price: Decimal
     reward_to_risk_ratio: Decimal
+    estimated_costs: Decimal = Decimal("0")  # round-trip fees and slippage, when a cost model is set
+    gap_exposure: Decimal = Decimal("0")  # value still at stake below the stop if the price gaps past it
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +174,23 @@ class RiskManager:
             },
         }
 
+    def max_quantity(
+        self, account_balance: Decimal, entry_price: Decimal, stop_loss_price: Decimal
+    ) -> int:
+        """Most shares whose loss at the stop, fees and slippage included, stays within 1%."""
+        return self._calculator.max_quantity(
+            account_balance, entry_price, stop_loss_price, self._cost_model
+        )
+
+    def fit_quantity(
+        self, quantity: int, account_balance: Decimal, entry_price: Decimal, stop_loss_price: Decimal
+    ) -> int:
+        """Shrink a proposed size to the all-in 1% budget; invalid inputs are left for validate()."""
+        try:
+            return min(quantity, self.max_quantity(account_balance, entry_price, stop_loss_price))
+        except RiskValidationError:
+            return quantity
+
     def validate(
         self,
         request: TradeRequest,
@@ -222,10 +241,8 @@ class RiskManager:
 
         # --- Gate 2: stop-loss must be below entry; compute 1% position ceiling ---
         try:
-            max_qty = self._calculator.max_quantity(
-                account_balance=request.account_balance,
-                entry_price=request.entry_price,
-                stop_loss_price=request.stop_loss_price,  # type: ignore[arg-type]
+            max_qty = self.max_quantity(
+                request.account_balance, request.entry_price, request.stop_loss_price  # type: ignore[arg-type]
             )
         except RiskValidationError as exc:
             self._reject(request, reason="INVALID_STOP_LOSS", detail=str(exc))
@@ -237,13 +254,17 @@ class RiskManager:
             stop_loss_price=request.stop_loss_price,  # type: ignore[arg-type]
         )
         max_allowed = request.account_balance * MAX_RISK_PCT
-        if risk_amount > max_allowed:
+        costs = (
+            Decimal("0") if self._cost_model is None
+            else self._cost_model.round_trip_cost(request.quantity, request.entry_price)
+        )
+        if risk_amount + costs > max_allowed:
             self._reject(
                 request,
                 reason="RISK_LIMIT_EXCEEDED",
                 detail=(
-                    f"risk_amount {risk_amount:.2f} exceeds 1% limit "
-                    f"({max_allowed:.2f}) for balance {request.account_balance:.2f}"
+                    f"risk_amount {risk_amount:.2f} plus estimated fees and slippage {costs:.2f} "
+                    f"exceeds 1% limit ({max_allowed:.2f}) for balance {request.account_balance:.2f}"
                 ),
             )
 
@@ -325,6 +346,8 @@ class RiskManager:
             account_balance_at_entry=request.account_balance,
             take_profit_price=take_profit_price,
             reward_to_risk_ratio=reward_to_risk,
+            estimated_costs=costs,
+            gap_exposure=request.quantity * request.stop_loss_price,  # type: ignore[operator]
         )
 
     # ------------------------------------------------------------------

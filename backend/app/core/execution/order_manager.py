@@ -455,6 +455,8 @@ class OrderManager(
                 "reward_to_risk_ratio": str(validation.reward_to_risk_ratio),
                 "submit_stop_to_broker": request.submit_stop_to_broker,
                 "risk_amount": str(validation.risk_amount),
+                "estimated_costs": str(validation.estimated_costs),
+                "gap_exposure": str(validation.gap_exposure),
                 "account_balance_at_entry": str(validation.account_balance_at_entry),
                 "strategy_id": str(request.strategy_id) if request.strategy_id else None,
                 "risk_validation": "APPROVED",

@@ -216,7 +216,10 @@ class PortfolioBacktestEngine:
                     entry_price=raw_fill_price,
                     stop_loss_price=stop,
                 )
-                quantity = await slot.strategy.calculate_position_size(risk_params)
+                quantity = self._risk.fit_quantity(
+                    await slot.strategy.calculate_position_size(risk_params),
+                    balance, raw_fill_price, stop,
+                )
                 if quantity <= 0:
                     sig_rejected[si] += 1
                     continue

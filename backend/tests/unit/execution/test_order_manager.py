@@ -465,3 +465,23 @@ async def test_cancelled_rejection_record_still_releases_the_entry_count(manager
     with pytest.raises(asyncio.CancelledError):
         await manager.submit_order(_request(quantity=Decimal("100000")))
     assert await manager.wait_for_entries_idle(0.1)
+
+
+async def test_entry_records_report_fees_and_gap_exposure(broker: MockBroker) -> None:
+    from app.core.risk.costs import PLANS, CostModel
+
+    risk = RiskManager(cost_model=CostModel(PLANS["ibkr_tiered"], Decimal("5")))
+    manager = OrderManager(broker, risk, order_retry_attempts=1)
+    req = _request(
+        quantity=Decimal("17"), entry_price=Decimal("25"), stop_loss_price=Decimal("24.50"),
+        take_profit_price=Decimal("26.00"), account_balance=Decimal("1000"),
+    )
+    with patch("app.core.execution.order_manager.audit_logger") as mock_audit:
+        validation, _ = await manager.submit_order(req)
+
+    pre = next(c.kwargs["extra"] for c in mock_audit.info.call_args_list if c.args[0] == "PRE_SUBMISSION")
+    assert pre["gap_exposure"] == "416.50"
+    assert pre["estimated_costs"] == str(validation.estimated_costs)
+    assessment = manager._decision_fields(req, "APPROVED", None, None, validation)["proposal"]["assessment"]
+    assert assessment["gap_exposure"] == "416.50"
+    assert Decimal(assessment["estimated_costs"]) == validation.estimated_costs > 0

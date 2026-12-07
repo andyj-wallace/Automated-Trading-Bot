@@ -164,6 +164,10 @@ class SchedulerSubmitMixin:
                 stop_loss_price=signal.stop_loss_price,
             )
             quantity = await strategy.calculate_position_size(risk_params)
+        if quantity and quantity > 0 and signal.stop_loss_price:
+            quantity = self._risk_manager.fit_quantity(
+                quantity, account_balance, signal.entry_price or current_price, signal.stop_loss_price
+            )
 
         if not quantity or quantity <= 0:
             trading_logger.info(

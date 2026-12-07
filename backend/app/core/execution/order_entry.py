@@ -12,6 +12,7 @@ from decimal import Decimal
 from app.brokers.base import OrderRequest, OrderResult
 from app.core.events import publish_system_alert
 from app.core.execution.entry_inputs import EntryInputError, Quote
+from app.core.risk.exposure import reserved_risk
 from app.core.risk.manager import RiskRejectionError, TradeRequest, ValidationResult
 from app.monitoring.logger import error_logger, risk_logger, trading_logger
 
@@ -41,7 +42,7 @@ class OrderEntryMixin:
                 extra={"trade_id": str(request.trade_id), "symbol": symbol},
             )
             raise RiskRejectionError(reason=reason, request=request)
-        current_aggregate_risk = sum((t.risk_amount for t in active_trades), Decimal("0"))
+        current_aggregate_risk = sum((reserved_risk(t) for t in active_trades), Decimal("0"))
         validation = self._risk_manager.validate(request, current_aggregate_risk)
         position_value = request.quantity * request.entry_price + sum(
             (

@@ -15,7 +15,7 @@ from app.brokers.base import BrokerConnectionInfo, OrderResult
 from app.core.execution.entry_inputs import EntryInputError
 from app.core.execution.order_manager import CloseOutcome
 from app.core.risk.growth import GrowthPolicy
-from app.core.risk.manager import RiskRejectionError
+from app.core.risk.manager import RiskManager, RiskRejectionError
 from app.core.trading_state import TradingState
 from app.dependencies import get_db, get_engine
 from tests.unit.execution.test_entry_inputs import BAD_QUOTES
@@ -66,6 +66,7 @@ def env(monkeypatch):
         trading_state=TradingState(cache),
         order_manager=order_manager,
         scheduler=SimpleNamespace(last_cycle_at=NOW),
+        risk_manager=RiskManager(),
         circuit_breaker=SimpleNamespace(is_halted=lambda: False),
         entry_readiness=SimpleNamespace(blocked_reasons=lambda: []),
         broker=SimpleNamespace(

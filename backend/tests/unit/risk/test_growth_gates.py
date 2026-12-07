@@ -34,8 +34,15 @@ def _growth(**kw) -> GrowthPolicy:
 def test_fee_gate_blocks_small_trade_and_passes_larger_one():
     rm = RiskManager(cost_model=TIERED)
     with pytest.raises(RiskRejectionError, match="COSTS_TOO_HIGH"):
-        rm.validate(_req())
-    assert rm.validate(_req(qty="10", balance="500"))
+        rm.validate(_req(balance="1000"))
+    assert rm.validate(_req(qty="8", balance="500"))
+
+
+def test_fees_count_inside_the_one_percent_limit():
+    """$1 of risk at the stop on $100 is the whole 1%; $0.77 of fees and slippage push it over."""
+    with pytest.raises(RiskRejectionError, match="RISK_LIMIT_EXCEEDED"):
+        RiskManager(cost_model=TIERED).validate(_req())
+    assert RiskManager().validate(_req())
 
 
 def test_fee_gate_off_without_cost_model():
@@ -53,7 +60,8 @@ def test_growth_universe():
 def _active(executed_at=None, status=TradeStatus.OPEN):
     return SimpleNamespace(
         symbol="SCHX", status=status, risk_amount=D("1"), quantity=D("2"), filled_quantity=None,
-        entry_price=D("25"), entry_fill_price=None,
+        entry_price=D("25"), entry_fill_price=None, stop_loss_price=D("24.5"),
+        current_stop_price=None,
         executed_at=executed_at or datetime.now(UTC) - timedelta(hours=1),
     )
 
@@ -129,4 +137,15 @@ async def test_missing_or_short_account_facts_reject(account_type, summary, code
 
 async def test_margin_account_with_funds_passes():
     om, _ = await _om(account_type="margin", available_funds=D("200"), day_trades_remaining=3)
+    await om.submit_order(_order())
+
+
+async def test_portfolio_cap_counts_shares_actually_bought():
+    """An open trade approved for $1 that filled 10 shares holds $5 of risk, which fills the 5% cap."""
+    overfilled = _active()
+    overfilled.filled_quantity, overfilled.entry_fill_price = D("10"), D("25")
+    om, _ = await _om(account_type=None, active=[overfilled])
+    with pytest.raises(RiskRejectionError, match="PORTFOLIO_RISK_LIMIT_EXCEEDED"):
+        await om.submit_order(_order())
+    om, _ = await _om(account_type=None, active=[_active()])
     await om.submit_order(_order())

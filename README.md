@@ -110,10 +110,10 @@ All endpoints below are under `/api/v1`. `GET /trading/status` reports pause sta
 
 These apply to entries only. Nothing here can block or delay an exit.
 
-- **1% sizing rule:** planned price-to-stop risk is capped at 1% of equity. Shares are the smaller of `floor(equity × 1% ÷ (entry − stop))` and `floor(equity ÷ entry)`. The 1% ceiling is fixed in code. Fees, slippage and gaps can make the actual loss larger; all-in loss budgeting remains open work.
+- **1% sizing rule:** the loss if the stop is hit, fees included, is capped at 1% of equity. That loss is the shares × (entry − stop) plus the estimated round-trip friction (buy and sell commissions from `COMMISSION_PLAN` and `SLIPPAGE_BPS` of slippage on each side; "friction" means the trading costs that eat into every trade). Shares are the most that fit that budget, and never more than `floor(equity ÷ entry)`. Strategy and manual entries are shrunk to fit; an entry with a size given that still doesn't fit is rejected with `RISK_LIMIT_EXCEEDED`. Example: on $1,000 with a $25 entry and a $24.50 stop, 20 shares would lose $10 plus $1.34 of friction, so the bot buys 17 (about $9.75 all-in). Backtests with a priced commission plan (`ibkr_fixed`, `ibkr_tiered` or `zero`) size the same way; the default `legacy` plan sizes by price-to-stop risk only. The 1% ceiling is fixed in code. A stop is not a guaranteed maximum loss: if the price gaps past it (for example overnight), the loss can be much larger. Each entry's audit record and decision therefore also report the gap exposure, the shares × stop price that is still at stake below the stop.
 - **Stop required:** a trade with no valid stop below the entry price is rejected. The bot only buys (long only, no shorting).
 - **Reward at least 2× risk** (`MIN_REWARD_TO_RISK`): the target defaults to `entry + 2 × (entry − stop)`.
-- **Aggregate approved risk:** active trade reservations plus the proposed trade's planned price-to-stop risk are capped at 5% of equity (`MAX_PORTFOLIO_RISK_PCT`; can't be set above 10%). Current reservations do not fully reflect late fills or adverse entry prices.
+- **Aggregate risk:** active trades plus the proposed trade's price-to-stop risk are capped at 5% of equity (`MAX_PORTFOLIO_RISK_PCT`; can't be set above 10%). Each active trade counts the larger of its approved risk (saved at entry and never changed) and its current risk: the shares actually bought × (fill price − current stop), plus any ordered shares that haven't filled at their planned risk (the trade record can't tell whether IBKR cancelled them). So a fill above the planned price, or extra shares that fill late, use up more of the cap. A raised stop does not free cap room. The Portfolio page's aggregate risk uses the same numbers.
 - **No margin:** open positions plus the new trade may not be worth more than the account.
 - **One active trade per symbol.**
 - **Circuit breaker:** a 3% daily realized loss (`DAILY_LOSS_LIMIT_PCT`) halts new entries for the day, and 5 losses in a row (`MAX_CONSECUTIVE_LOSSES`) stop that strategy until you re-enable it. Unrealized-loss and high-water-mark drawdown controls remain open work.
@@ -148,14 +148,14 @@ The margin check represents the current implementation. Confirm the broker/accou
 
 **What to expect:** holding cash for days or weeks is the intended result at small sizes. Example with a $25 ETF, a stop 2% below entry and a target of twice the risk:
 
-| Equity | Planned price-to-stop risk (1%) | Shares | Fees + slippage, Tiered / Fixed | Win rate to break even, Tiered / Fixed | 45% fee check, Tiered / Fixed |
-|--------|---------------|--------|---------------------------------|----------------------------------------|-------------------------------|
-| $100 | $1.00 | 2 | $0.77 / $1.05 | 59% / 68% | blocked / blocked |
-| $250 | $2.50 | 5 | $0.87 / $2.13 | 45% / 62% | passes (barely) / blocked |
-| $500 | $5.00 | 10 | $1.03 / $2.25 | 40% / 48% | passes / blocked |
-| $1,000 | $10.00 | 20 | $1.34 / $2.50 | 38% / 42% | passes / passes |
+| Equity | 1% budget (loss at the stop, fees included) | Shares, Tiered / Fixed | Fees + slippage, Tiered / Fixed | Win rate to break even, Tiered / Fixed | 45% fee check, Tiered / Fixed |
+|--------|------|--------|---------------------------------|----------------------------------------|-------------------------------|
+| $100 | $1.00 | 0 / 0 | n/a | n/a | no trade: even 1 share would lose $1.03 with fees |
+| $250 | $2.50 | 3 / 2 | $0.80 / $1.05 | 51% / 68% | blocked / blocked |
+| $500 | $5.00 | 8 / 5 | $0.96 / $2.13 | 41% / 62% | passes / blocked |
+| $1,000 | $10.00 | 17 / 15 | $1.25 / $2.38 | 38% / 44% | passes / passes |
 
-These examples are estimates from the configured cost model, using 5 bps slippage per leg. They do not establish a minimum starting balance or a profitable strategy. Actual eligibility depends on price, stop distance, available cash and fees. At $1,000 in the Tiered example, $10 of price-to-stop risk plus $1.34 of modeled friction gives an estimated $11.34 loss at the stop, before gaps.
+These examples are estimates from the configured cost model, using 5 bps slippage per leg. They do not establish a minimum starting balance or a profitable strategy. Actual eligibility depends on price, stop distance, available cash and fees. Fees come out of the 1% budget, so the bot buys fewer shares than the stop distance alone allows: at $1,000 on Tiered, 20 shares would lose $10 plus $1.34 of fees and slippage at the stop, so it buys 17 (about $9.75 all-in), before gaps.
 
 `trades.pnl` is recorded profit after commissions, built from every fill in the `trade_fills` journal. A commission that IBKR reports after a trade has closed updates the journal but not `pnl`. The daily summary compares estimated and actual fees. `TRADING_CAPITAL_LIMIT` caps sizing equity; it does not create a separate small-account cash/equity ledger. A large paper account capped at $100 can still report $100 of sizing equity after a $10 loss. Record broker and experimental equity separately; small-account certification requires the virtual cash/equity ledger planned in the roadmap. The My Trades page shows the real broker balance. `GET /api/v1/trading/status` reports growth mode as `growth_mode`.
 

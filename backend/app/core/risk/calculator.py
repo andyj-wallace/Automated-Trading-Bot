@@ -14,6 +14,7 @@ This module is pure computation — no I/O, no DB, no logging.
 
 from decimal import ROUND_DOWN, Decimal
 
+from app.core.risk.costs import CostModel
 from app.core.strategy_engine.base import RiskParams
 
 # The hard-coded maximum risk fraction — not configurable per design.
@@ -46,10 +47,12 @@ class RiskCalculator:
         account_balance: Decimal,
         entry_price: Decimal,
         stop_loss_price: Decimal,
+        cost_model: CostModel | None = None,
     ) -> int:
         """
         Return the maximum number of shares that keeps loss within 1% of balance
-        and position value within the balance (no margin).
+        and position value within the balance (no margin). With a cost model, the
+        loss at the stop includes estimated round-trip fees and slippage.
 
         Args:
             account_balance:  Current account equity (must be > 0).
@@ -74,7 +77,22 @@ class RiskCalculator:
         # A tight stop must not buy more stock than the account is worth: a gap past the stop
         # loses in proportion to position value, not to the 1% budget.
         affordable = (account_balance / entry_price).to_integral_value(rounding=ROUND_DOWN)
-        return int(min(raw, affordable))
+        qty = int(min(raw, affordable))
+        if cost_model is None:
+            return qty
+
+        def fits(q: int) -> bool:
+            shares = Decimal(q)
+            return shares * risk_per_share + cost_model.round_trip_cost(shares, entry_price) <= max_risk
+
+        low, high = 0, qty  # all-in loss grows with quantity: binary search the largest that fits
+        while low < high:
+            mid = (low + high + 1) // 2
+            if fits(mid):
+                low = mid
+            else:
+                high = mid - 1
+        return low
 
     def risk_amount(
         self,
