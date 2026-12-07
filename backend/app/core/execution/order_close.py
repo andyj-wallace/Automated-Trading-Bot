@@ -231,6 +231,7 @@ class OrderCloseMixin:
             close_request,
             context="close order",
             exclude_order_ids=frozenset({previous_exit_id}) if previous_exit_id else frozenset(),
+            leg="EXIT",
         )
         if order_result is None:
             return await fail(

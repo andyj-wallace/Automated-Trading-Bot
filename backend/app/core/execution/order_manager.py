@@ -3,7 +3,8 @@ OrderManager — the only permitted code path for order submission and position 
 
 submit_order() orchestrates the full execution pipeline:
   1. Compute aggregate portfolio risk + risk validation (RiskManager.validate)
-  2. Create trade row at PENDING in DB (if session_factory provided)
+  2. Create trade row at PENDING in DB (if session_factory provided), in the same
+     transaction as its APPROVED entry decision and PENDING entry order intent
      └─ Steps 1-2 run under an asyncio.Lock (see _submission_lock) so that
         "read aggregate risk → validate → reserve via PENDING row" is
         atomic across concurrent submit_order() calls — otherwise two
@@ -13,11 +14,12 @@ submit_order() orchestrates the full execution pipeline:
         far later (previously: only once it reached OPEN, after the full
         broker round-trip). Aggregate risk now also counts PENDING/SUBMITTED
         trades, not just OPEN — see TradeRepo.get_active_trades.
-  3. Pre-submission audit entry → audit.log (before any broker call)
-  4. Transition trade to SUBMITTED
+  3. Pre-submission audit entry → audit.log (before any broker call); if it can't be
+     written, the trade is cancelled and nothing is sent
+  4. Mark the entry intent SENDING (no order if that write fails), then SUBMITTED
   5. Broker order submission (market entry with order_ref "<trade_id>:entry")
   6. Post-confirmation audit entry → audit.log (after broker responds)
-     └─ If this write fails: escalate to error.log — treated as system fault
+     └─ If this write fails: escalate to error.log and carry on recording the outcome
   7. Record fill and go OPEN; WORKING stays SUBMITTED; REJECTED/ERROR goes CANCELLED
   8. Returns (ValidationResult, OrderResult) for the caller
 
@@ -66,6 +68,7 @@ from app.core.execution.order_close import (
 )
 from app.core.execution.order_entry import NOT_LEADER, OrderEntryMixin
 from app.core.execution.order_fills import FillSyncMixin
+from app.core.execution.order_journal import OrderJournalMixin, intent_outcome
 from app.core.execution.order_records import OrderRecordsMixin
 from app.core.execution.order_stops import ProtectiveStopMixin
 from app.core.readiness import EntryReadiness
@@ -79,10 +82,18 @@ from app.core.risk.manager import (
     ValidationResult,
 )
 from app.core.risk.manager import RiskRejectionError as RiskRejectionError
-from app.monitoring.logger import audit_logger, error_logger, trading_logger
+from app.monitoring.logger import AuditWriteError, audit_logger, error_logger, trading_logger
 from app.monitoring.logger import risk_logger as risk_logger
 
 _calculator = RiskCalculator()
+
+
+def _audit(event: str, extra: dict) -> None:
+    """Write one audit record; raises AuditWriteError when audit.log can't be written."""
+    try:
+        audit_logger.info(event, extra=extra)
+    except Exception as exc:
+        raise AuditWriteError(f"{event} audit record not written: {exc}") from exc
 
 # Postgres advisory lock id shared by every process that reserves new entries.
 RESERVATION_LOCK_ID = 7_301_004
@@ -90,7 +101,12 @@ RESERVATION_LOCK_TIMEOUT = "10s"
 
 
 class OrderManager(
-    OrderEntryMixin, OrderCloseMixin, ProtectiveStopMixin, OrderRecordsMixin, FillSyncMixin
+    OrderEntryMixin,
+    OrderCloseMixin,
+    ProtectiveStopMixin,
+    OrderRecordsMixin,
+    FillSyncMixin,
+    OrderJournalMixin,
 ):
     """
     Orchestrates trade submission and position closing through validation,
@@ -256,10 +272,11 @@ class OrderManager(
             trade_executed event published (best effort).
 
         Raises:
-            RiskRejectionError: If risk validation fails. No audit entries or DB rows
-                are written for rejected trades.
-            Exception: Re-raised if the post-confirmation audit write fails
-                (system fault — escalated to error.log before re-raising).
+            RiskRejectionError: If the entry is refused. A refusal before approval writes
+                only a REJECTED entry decision. AUDIT_WRITE_FAILED or JOURNAL_WRITE_FAILED
+                means a mandatory record failed after approval: the trade is cancelled and
+                nothing is sent.
+            Exception: Re-raised from the broker call after its outcome is recorded.
         """
         # ------------------------------------------------------------------
         # Steps 1-2 — Aggregate risk → validate → create PENDING row, all
@@ -268,6 +285,7 @@ class OrderManager(
         # to the next call's aggregate-risk read (see TradeRepo.get_active_trades),
         # so the broker round-trip below does NOT need to hold the lock.
         # ------------------------------------------------------------------
+        quote: Quote | None = None
         async with self._submission_lock:
             self._entries_in_flight += 1
             self._entries_idle.clear()
@@ -283,21 +301,38 @@ class OrderManager(
                 async with self._reservation():
                     validation = await self._validate_entry(request)
                     if self._session_factory:
-                        await self._create_pending(request, validation)
+                        await self._create_pending(request, validation, quote)
+            except RiskRejectionError as exc:
+                try:
+                    await self._record_rejection(request, exc.reason, quote)
+                finally:
+                    self._entry_done()
+                raise
             except BaseException:
                 self._entry_done()
                 raise
 
         try:
             # ------------------------------------------------------------------
-            # Step 3 — Pre-submission audit entry (must be written before broker)
+            # Step 3 — Pre-submission audit entry. A failed write means no order.
             # ------------------------------------------------------------------
-            self._write_pre_submission(request, validation, quote)
+            try:
+                self._write_pre_submission(request, validation, quote)
+            except AuditWriteError as exc:
+                await self._refuse_dispatch(request, f"AUDIT_WRITE_FAILED: {exc}", fault=True)
 
             # ------------------------------------------------------------------
-            # Step 4 — Transition to SUBMITTED immediately before broker call
+            # Step 4 — Mark the entry intent SENDING, then SUBMITTED. A failed
+            # intent write means no order; the reconciler resolves what is left.
             # ------------------------------------------------------------------
             if self._session_factory:
+                try:
+                    await self._set_entry_intent(request.trade_id, "SENDING", mandatory=True)
+                except Exception as exc:
+                    await self._refuse_dispatch(
+                        request, f"JOURNAL_WRITE_FAILED: entry intent not marked sending: {exc}",
+                        fault=True,
+                    )
                 await self._transition(request.trade_id, "SUBMITTED")
 
             # ------------------------------------------------------------------
@@ -305,26 +340,20 @@ class OrderManager(
             # the protective stop is placed after the fill, see place_protective_stop)
             # ------------------------------------------------------------------
             if await self._paused_for(request):
-                if self._session_factory:
-                    await self._transition(request.trade_id, "CANCELLED")
-                raise RiskRejectionError(
-                    "TRADING_PAUSED: paused before the order was sent", request
-                )
+                await self._refuse_dispatch(request, "TRADING_PAUSED: paused before the order was sent")
             if blocked := await self.entry_blocked_reason():
-                if self._session_factory:
-                    await self._transition(request.trade_id, "CANCELLED")
-                raise RiskRejectionError(f"ENTRY_NOT_READY: {blocked} (before send)", request)
+                await self._refuse_dispatch(request, f"ENTRY_NOT_READY: {blocked} (before send)")
             if not await self.may_mutate_broker():
-                if self._session_factory:
-                    await self._transition(request.trade_id, "CANCELLED")
-                raise RiskRejectionError(NOT_LEADER, request)
+                await self._refuse_dispatch(request, NOT_LEADER)
             broker_request, order_result, broker_error, state_unknown = (
                 await self._submit_entry(request)
             )
+            status, fields = intent_outcome(order_result, broker_error, state_unknown)
+            await self._set_entry_intent(request.trade_id, status, **fields)
 
             # ------------------------------------------------------------------
-            # Step 6 — Post-confirmation audit entry
-            # If this write fails it is a system fault: escalate to error.log
+            # Step 6 — Post-confirmation audit entry. The order is already at the
+            # broker, so a failed write is escalated but never stops the recording below.
             # ------------------------------------------------------------------
             self._audit_post_confirmation(request, validation, order_result)
 
@@ -386,10 +415,10 @@ class OrderManager(
         validation: ValidationResult,
         order_result: OrderResult,
     ) -> None:
-        """Write the post-confirmation audit entry; on failure escalate to error.log and re-raise."""
+        """Write the post-confirmation audit entry; on failure escalate to error.log and carry on."""
         try:
             self._write_post_confirmation(request, validation, order_result)
-        except Exception as audit_exc:
+        except AuditWriteError as audit_exc:
             error_logger.critical(
                 "AUDIT FAILURE: post-confirmation entry could not be written",
                 extra={
@@ -400,7 +429,6 @@ class OrderManager(
                     "audit_error": str(audit_exc),
                 },
             )
-            raise  # missing post-confirmation entry is a system fault
 
     # ------------------------------------------------------------------
     # Audit helpers — private, only called within submit_order()
@@ -412,8 +440,8 @@ class OrderManager(
         validation: ValidationResult,
         quote: Quote | None = None,
     ) -> None:
-        """Write the mandatory pre-submission audit entry to audit.log."""
-        audit_logger.info(
+        """Write the mandatory pre-submission audit entry; raises AuditWriteError if it fails."""
+        _audit(
             "PRE_SUBMISSION",
             extra={
                 "event": "PRE_SUBMISSION",
@@ -450,7 +478,7 @@ class OrderManager(
         validation: ValidationResult,
         order_result: OrderResult,
     ) -> None:
-        """Write the mandatory post-confirmation audit entry to audit.log."""
+        """Write the mandatory post-confirmation audit entry; raises AuditWriteError if it fails."""
         # Recalculate risk based on actual fill price
         final_risk_amount = Decimal("0")
         if (
@@ -467,7 +495,7 @@ class OrderManager(
             except Exception:
                 final_risk_amount = validation.risk_amount
 
-        audit_logger.info(
+        _audit(
             "POST_CONFIRMATION",
             extra={
                 "event": "POST_CONFIRMATION",

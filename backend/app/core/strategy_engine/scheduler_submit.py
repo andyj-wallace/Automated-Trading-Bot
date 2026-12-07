@@ -185,6 +185,11 @@ class SchedulerSubmitMixin:
             take_profit_price=signal.take_profit_price,
             submit_stop_to_broker=signal.submit_stop_to_broker,
             exit_deadline=signal.exit_deadline,
+            input_refs={
+                "signal_id": str(signal_id),
+                "strategy_type": type(strategy).__name__,
+                "strategy_config_sha256": self._config_hashes.get(strategy_id, ""),
+            },
         )
 
         try:

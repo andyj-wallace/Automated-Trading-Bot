@@ -248,6 +248,25 @@ class OrderEntryMixin:
         *,
         context: str,
         exclude_order_ids: frozenset[str] = frozenset(),
+        leg: str | None = None,
+    ) -> tuple[OrderResult | None, BaseException | None]:
+        """Send an order with retries; a stop or exit (`leg`) also gets a best-effort intent record."""
+        intent_id = await self._open_intent(broker_request, leg) if leg else None
+        try:
+            result, error = await self._place_attempts(broker_request, context, exclude_order_ids)
+        except Exception as exc:
+            if intent_id is not None:  # an attempt may already be at the broker: let the reconciler look
+                await self._finish_intent(intent_id, None, exc, state_unknown=True)
+            raise
+        if intent_id is not None:
+            await self._finish_intent(intent_id, result, error)
+        return result, error
+
+    async def _place_attempts(
+        self,
+        broker_request: OrderRequest,
+        context: str,
+        exclude_order_ids: frozenset[str],
     ) -> tuple[OrderResult | None, BaseException | None]:
         """
         Call broker.place_order() with retry on transient failures.

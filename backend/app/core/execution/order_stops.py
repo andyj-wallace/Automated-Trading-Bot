@@ -75,6 +75,7 @@ class ProtectiveStopMixin:
                 request,
                 context="protective stop",
                 exclude_order_ids=frozenset(old_ids),
+                leg="STOP",
             )
         except Exception as exc:
             result, error = None, exc

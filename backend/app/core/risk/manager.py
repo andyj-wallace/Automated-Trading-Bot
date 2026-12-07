@@ -23,12 +23,13 @@ carries the only mutable state involved in validate().
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.risk.calculator import RiskCalculator, RiskValidationError
 from app.core.risk.circuit_breaker import CircuitBreaker
@@ -64,6 +65,7 @@ class TradeRequest(BaseModel):
     take_profit_price: Decimal | None = None  # strategy suggestion; optional
     submit_stop_to_broker: bool = False  # opt-in per-strategy flag
     exit_deadline: datetime | None = None  # day trades: close at this time if still open
+    input_refs: dict[str, str] = Field(default_factory=dict)  # signal, bar date, config hash
 
 
 class ValidationResult(BaseModel):
@@ -149,6 +151,26 @@ class RiskManager:
         self._cost_model = cost_model
         self._max_breakeven_win_rate = max_breakeven_win_rate
         self._growth = growth
+
+    def policy(self) -> dict:
+        """The settings this manager judges entries by, as JSON-ready strings."""
+        cost, growth = self._cost_model, self._growth
+        return {
+            "max_risk_pct": str(MAX_RISK_PCT),
+            "min_reward_to_risk": str(self._min_reward_to_risk),
+            "max_portfolio_risk_pct": str(self._max_portfolio_risk_pct),
+            "max_breakeven_win_rate": str(self._max_breakeven_win_rate),
+            "cost_model": None if cost is None else {
+                **{k: str(v) for k, v in asdict(cost.plan).items()},
+                "slippage_bps": str(cost.slippage_bps),
+            },
+            "growth": None if growth is None else {
+                "enabled": growth.enabled,
+                "exit_equity": str(growth.exit_equity),
+                "max_open_positions": growth.max_open_positions,
+                "universe": sorted(growth.universe),
+            },
+        }
 
     def validate(
         self,

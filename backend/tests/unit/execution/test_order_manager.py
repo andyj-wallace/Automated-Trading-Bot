@@ -9,9 +9,10 @@ Verifies the full Checkpoint requirement:
   (5) failed post-confirmation audit write escalates to error.log
 """
 
+import asyncio
 import uuid
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -246,9 +247,10 @@ async def test_failed_post_confirmation_audit_escalates_to_error_log(
         patch("app.core.execution.order_manager.error_logger") as mock_error,
     ):
         mock_audit.info.side_effect = audit_side_effect
-        with pytest.raises(OSError, match="disk full"):
-            await manager.submit_order(req)
+        # The order is already at the broker: carry on so its outcome and stop are recorded.
+        _, result = await manager.submit_order(req)
 
+    assert result.status == "FILLED"
     mock_error.critical.assert_called_once()
     call_extra = mock_error.critical.call_args.kwargs["extra"]
     assert call_extra["trade_id"] == str(req.trade_id)
@@ -455,3 +457,11 @@ async def test_finalize_close_subtracts_commissions_from_pnl():
     args, kwargs = repo.finish_close.call_args
     assert args[2] == Decimal("1.28")  # (26 - 25) * 2 - 0.36 - 0.36
     assert kwargs["exit_commission"] == Decimal("0.36")
+
+
+async def test_cancelled_rejection_record_still_releases_the_entry_count(manager: OrderManager):
+    """A cancel during the rejection write must not leave flatten waiting on a phantom entry."""
+    manager._record_rejection = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await manager.submit_order(_request(quantity=Decimal("100000")))
+    assert await manager.wait_for_entries_idle(0.1)
