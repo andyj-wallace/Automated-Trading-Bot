@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.brokers.base import OrderResult
+from app.core.execution.entry_inputs import Quote
 from app.core.risk.manager import RiskRejectionError, TradeRequest, ValidationResult
 from app.monitoring.logger import risk_logger
 
@@ -20,8 +21,9 @@ class OrderRecordsMixin:
         self,
         request: TradeRequest,
         validation: ValidationResult,
+        quote: Quote | None = None,
     ) -> None:
-        """Create a PENDING trade row in the DB before the broker call."""
+        """Commit the PENDING trade, its APPROVED decision and its ENTRY intent together."""
         from app.db.models.trade import TradeDirection
         from app.db.repositories.trade_repo import TradeRepo
 
@@ -41,6 +43,7 @@ class OrderRecordsMixin:
                 strategy_id=request.strategy_id,
                 exit_deadline=request.exit_deadline,
             )
+            await self._journal_pending(session, request, quote)
             await session.commit()
 
     async def _check_account_rules(self, request: TradeRequest, active_trades: list) -> None:

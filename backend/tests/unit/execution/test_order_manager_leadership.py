@@ -57,6 +57,7 @@ async def test_lost_lock_before_send_cancels_the_entry(broker) -> None:
     manager._validate_entry = AsyncMock()
     manager._create_pending = AsyncMock()
     manager._transition = AsyncMock()
+    manager._set_entry_intent = AsyncMock()
     manager._write_pre_submission = MagicMock()
     req = _request()
 
@@ -149,6 +150,7 @@ async def test_entry_halt_arriving_before_send_cancels(broker) -> None:
     manager._validate_entry = AsyncMock()
     manager._create_pending = AsyncMock()
     manager._transition = AsyncMock()
+    manager._set_entry_intent = AsyncMock()
     manager._write_pre_submission = MagicMock()
     req = _request()
 

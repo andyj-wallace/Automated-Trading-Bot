@@ -109,6 +109,15 @@ class EntryInputs:
         self._clock = clock  # market date for daily bars
         self._now = now  # wall clock for quote ages; ticks are stamped with it
 
+    def policy(self) -> dict:
+        """The data limits entries are checked against, as JSON-ready values."""
+        return {
+            "price_stale_seconds": self._stale,
+            "max_spread_bps": str(self._max_spread_bps),
+            "min_avg_dollar_volume": str(self._min_adv),
+            "allowed_modes": sorted(self._allowed_modes),
+        }
+
     async def quote(self, symbol: str) -> Quote:
         """The checked quote for symbol; raises EntryInputError when it can't be used."""
         symbol = symbol.upper()

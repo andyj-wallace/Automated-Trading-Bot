@@ -584,6 +584,17 @@ async def test_exit_deadline_flows_into_trade_request():
     assert request.exit_deadline == deadline
 
 
+async def test_trade_request_carries_signal_and_strategy_config_refs():
+    sched = _make()
+    strategy = _buy_strategy()
+    sched._config_hashes[STRATEGY_ID] = "c" * 64
+    await _run(sched, strategy)
+    refs = sched._order_manager.submit_order.await_args.args[0].input_refs
+    assert refs["strategy_config_sha256"] == "c" * 64
+    assert refs["signal_id"]
+    assert refs["strategy_type"] == type(strategy).__name__
+
+
 async def test_invalidate_bars_returns_new_bars_same_day():
     sched = _make()
     OLD = [_bar(FRIDAY)]

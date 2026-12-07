@@ -103,6 +103,7 @@ async def test_paused_before_broker_call_cancels(broker: MockBroker) -> None:
     manager._validate_entry = AsyncMock()
     manager._create_pending = AsyncMock()
     manager._transition = AsyncMock()
+    manager._set_entry_intent = AsyncMock()
     manager._write_pre_submission = MagicMock()
     broker.place_order = AsyncMock(wraps=broker.place_order)
 

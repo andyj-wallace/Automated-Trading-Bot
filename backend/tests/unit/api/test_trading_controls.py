@@ -388,3 +388,11 @@ def test_manual_order_refused_for_lost_lock_is_503(env):
     resp = _manual(env)
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == "NOT_LEADER"
+
+
+@pytest.mark.parametrize("code", ["AUDIT_WRITE_FAILED", "JOURNAL_WRITE_FAILED"])
+def test_manual_order_refused_for_failed_mandatory_record_is_503(env, code):
+    env.engine.order_manager.submit_order.side_effect = RiskRejectionError(f"{code}: disk", None)
+    resp = _manual(env)
+    assert resp.status_code == 503
+    assert resp.json()["error"]["code"] == code

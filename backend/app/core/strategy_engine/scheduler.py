@@ -23,6 +23,7 @@ inside OrderManager.submit_order under its submission lock.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json as json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -109,6 +110,7 @@ class StrategyScheduler(SchedulerSubmitMixin, SchedulerPersistenceMixin, Schedul
         self._task: asyncio.Task | None = None
         self._running = False
         self._consecutive_price_misses: dict[str, int] = {}
+        self._config_hashes: dict[uuid.UUID, str] = {}
         self._clock = clock
         self._eval_start = eval_start
         self._eval_end = eval_end
@@ -235,6 +237,9 @@ class StrategyScheduler(SchedulerSubmitMixin, SchedulerPersistenceMixin, Schedul
 
         try:
             strategy = self._registry.build(type_name, db_strategy.config)
+            self._config_hashes[db_strategy.id] = hashlib.sha256(
+                json.dumps(db_strategy.config, sort_keys=True, default=str).encode()
+            ).hexdigest()
         except Exception as exc:
             system_logger.error(
                 "StrategyScheduler: failed to instantiate strategy",

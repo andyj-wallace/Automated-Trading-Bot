@@ -29,6 +29,9 @@ from app.dependencies import get_db, get_leader_engine
 
 router = APIRouter(prefix="/trades", tags=["trades"])
 
+# Entry refusals the caller can retry later: another copy leads, or a mandatory record failed.
+_UNAVAILABLE_CODES = {"NOT_LEADER", "AUDIT_WRITE_FAILED", "JOURNAL_WRITE_FAILED"}
+
 
 @router.get("")
 async def list_trades(
@@ -160,13 +163,14 @@ async def create_manual_trade(
         account_balance=balance,
         strategy_id=None,
         take_profit_price=body.take_profit_price,
+        input_refs={"source": "manual"},
     )
     try:
         await engine.order_manager.submit_order(request)
     except RiskRejectionError as exc:
         code = exc.reason.split(":", 1)[0]
         return JSONResponse(
-            status_code=503 if code == "NOT_LEADER" else 422, content=err(code, exc.reason)
+            status_code=503 if code in _UNAVAILABLE_CODES else 422, content=err(code, exc.reason)
         )
     except Exception as exc:
         return JSONResponse(status_code=502, content=err("ORDER_FAILED", str(exc)))
