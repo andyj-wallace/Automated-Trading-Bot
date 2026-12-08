@@ -21,6 +21,7 @@ from app.core.jobs.dividend_refresh import DividendRefreshJob
 from app.core.readiness import CIRCUIT_BREAKER, LEADERSHIP, RECONCILE, EntryReadiness
 from app.core.risk.costs import CostModel
 from app.core.risk.growth import GrowthPolicy, effective_equity
+from app.core.risk.paper_ledger import PaperLedger
 from app.core.tasks import PeriodicTask, spawn, supervised_subscribe
 from app.core.trading_state import TradingState
 from app.data.alpha_vantage import AlphaVantageClient
@@ -95,6 +96,18 @@ class TradingEngine:
             allowed_modes=settings.entry_data_modes,
             clock=clock,
         )
+        self.paper_ledger = (
+            PaperLedger(
+                settings.paper_ledger_capital,
+                settings.paper_ledger_start,
+                AsyncSessionFactory,
+                self.cache,
+                cost_model=self.cost_model,
+                clock=clock,
+            )
+            if settings.paper_ledger_capital is not None
+            else None
+        )
         self.order_manager = OrderManager(
             broker=self.broker,
             risk_manager=self.risk_manager,
@@ -112,6 +125,7 @@ class TradingEngine:
             entry_halt=lambda: self.trading_state.entry_halt(),
             shared_reservations=True,
             entry_inputs=self.entry_inputs,
+            paper_ledger=self.paper_ledger,
         )
         self.feed = MarketDataFeed(self.broker, self.cache, AsyncSessionFactory)
         self.position_monitor = PositionMonitor(
@@ -168,6 +182,7 @@ class TradingEngine:
             growth=self.growth,
             entry_inputs=self.entry_inputs,
             entry_blocked=self.order_manager.entry_blocked_reason,
+            paper_ledger=self.paper_ledger,
         )
         self.risk_monitor = RiskMonitor(
             config=RiskMonitorConfig(max_aggregate_risk_pct=settings.max_portfolio_risk_pct),
@@ -184,6 +199,7 @@ class TradingEngine:
             cost_model=self.cost_model,
             growth=self.growth,
             capital_limit=settings.trading_capital_limit,
+            paper_ledger=self.paper_ledger,
         )
         self._daily_summary_task = PeriodicTask("daily_summary", 60, self.daily_summary.tick)
         self.dividend_refresh = DividendRefreshJob(
@@ -214,10 +230,12 @@ class TradingEngine:
         return spawn(coro, name=name, registry=self._tasks)
 
     async def get_equity(self) -> Decimal:
-        """Net liquidation capped at TRADING_CAPITAL_LIMIT; 0 when the broker is unreachable."""
+        """Sizing equity (paper ledger and capital limit applied); 0 when it can't be read."""
         if self.broker.is_connected():
             try:
                 summary = await self.broker.get_account_summary()
+                if self.paper_ledger is not None:
+                    summary = await self.paper_ledger.apply(summary)
                 return effective_equity(summary, self.settings.trading_capital_limit)
             except Exception:
                 pass

@@ -40,6 +40,7 @@ from app.core.risk.growth import GrowthPolicy, effective_equity
 from app.core.risk.manager import RiskManager
 from app.core.risk.manager import RiskRejectionError as RiskRejectionError
 from app.core.risk.manager import TradeRequest as TradeRequest
+from app.core.risk.paper_ledger import PaperLedger
 from app.core.strategy_engine.base import MarketData, Signal
 from app.core.strategy_engine.base import RiskParams as RiskParams
 from app.core.strategy_engine.indicators import avg_dollar_volume as avg_dollar_volume
@@ -91,12 +92,14 @@ class StrategyScheduler(SchedulerSubmitMixin, SchedulerPersistenceMixin, Schedul
         signal_repo_factory=None,
         trade_repo_factory=None,
         capital_limit: Decimal | None = None,
+        paper_ledger: PaperLedger | None = None,
         growth: GrowthPolicy | None = None,
         entry_inputs: EntryInputs | None = None,
         entry_blocked: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         self._entry_blocked = entry_blocked
         self._capital_limit = capital_limit
+        self._paper_ledger = paper_ledger
         self._growth = growth
         self._growth_active: bool | None = None
         self._entry_inputs = entry_inputs
@@ -184,6 +187,8 @@ class StrategyScheduler(SchedulerSubmitMixin, SchedulerPersistenceMixin, Schedul
 
         try:
             summary = await self._broker.get_account_summary()
+            if self._paper_ledger is not None:
+                summary = await self._paper_ledger.apply(summary)
             account_balance = effective_equity(summary, self._capital_limit)
         except Exception as exc:
             system_logger.warning(

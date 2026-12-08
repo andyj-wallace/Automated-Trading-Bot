@@ -128,15 +128,16 @@ async def create_manual_trade(
             status_code=409, content=err("BROKER_DISCONNECTED", "Broker is not connected")
         )
     try:
-        balance = effective_equity(
-            await engine.broker.get_account_summary(), engine.settings.trading_capital_limit
-        )
+        summary = await engine.broker.get_account_summary()
+        if engine.paper_ledger is not None:
+            summary = await engine.paper_ledger.apply(summary)
+        balance = effective_equity(summary, engine.settings.trading_capital_limit)
     except Exception as exc:
         return JSONResponse(status_code=409, content=err("BROKER_UNAVAILABLE", str(exc)))
     if not (balance.is_finite() and balance > 0):
         return JSONResponse(
             status_code=409,
-            content=err("ACCOUNT_FACT_MISSING", f"IBKR reports net liquidation {balance}"),
+            content=err("ACCOUNT_FACT_MISSING", f"account net liquidation is {balance}"),
         )
 
     quantity = body.quantity

@@ -84,6 +84,7 @@ def env(monkeypatch):
         ),
         growth=GrowthPolicy(True, Decimal("2000"), 2, frozenset({"SCHB"})),
         get_equity=AsyncMock(return_value=Decimal("100")),
+        paper_ledger=None,
         is_leader=True,
         market_open=lambda: True,
         in_eval_window=lambda: False,
@@ -126,6 +127,7 @@ def test_status_shape(env):
         "circuit_breaker_halted": False,
         "entries_blocked_reasons": [],
         "entry_halt": None,
+        "paper_ledger": None,
         "broker": {
             "state": "connected", "down_since": None, "last_connected_at": None,
             "last_error": None, "hint": None,
@@ -302,6 +304,16 @@ def test_manual_order_without_account_equity_is_409(env, net_liq):
     resp = _manual(env)
     assert resp.status_code == 409 and resp.json()["error"]["code"] == "ACCOUNT_FACT_MISSING"
     env.engine.order_manager.submit_order.assert_not_awaited()
+
+
+def test_manual_order_is_sized_from_the_paper_ledger(env):
+    env.engine.paper_ledger = SimpleNamespace(
+        apply=AsyncMock(return_value=SimpleNamespace(net_liquidation=Decimal("9000")))
+    )
+    env.monkeypatch.setattr(trades.TradeRepo, "get_by_id", AsyncMock(return_value=trade_row()))
+    assert _manual(env).status_code == 201
+    request = env.engine.order_manager.submit_order.await_args.args[0]
+    assert request.account_balance == Decimal("9000")
 
 
 def test_manual_order_broker_disconnected_is_409(env):

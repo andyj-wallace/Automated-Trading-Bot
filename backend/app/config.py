@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     max_breakeven_win_rate: Decimal = Decimal("0.45")
     account_type: Literal["cash", "margin"] = "cash"
     trading_capital_limit: Decimal | None = None
+    paper_ledger_capital: Decimal | None = None  # paper only: pretend account size
+    paper_ledger_start: date | None = None       # first day (ET) of that experiment
     growth_mode_enabled: bool = True
     growth_mode_exit_equity: Decimal = Decimal("2000")
     growth_max_open_positions: int = 2
@@ -166,6 +168,19 @@ class Settings(BaseSettings):
     def _live_needs_live_data(self) -> "Settings":
         if self.ibkr_trading_mode == "live" and self.ibkr_market_data_type != 1:
             raise ValueError("IBKR_TRADING_MODE=live needs IBKR_MARKET_DATA_TYPE=1 (live data)")
+        return self
+
+    @model_validator(mode="after")
+    def _check_paper_ledger(self) -> "Settings":
+        capital, start = self.paper_ledger_capital, self.paper_ledger_start
+        if (capital is None) != (start is None):
+            raise ValueError("set PAPER_LEDGER_CAPITAL and PAPER_LEDGER_START together, or neither")
+        if capital is None:
+            return self
+        if capital <= 0:
+            raise ValueError("paper_ledger_capital must be > 0")
+        if self.ibkr_trading_mode == "live":
+            raise ValueError("PAPER_LEDGER_CAPITAL is for paper trading only")
         return self
 
     @property

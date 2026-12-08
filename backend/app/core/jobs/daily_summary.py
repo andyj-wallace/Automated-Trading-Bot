@@ -12,6 +12,7 @@ from app.core import market_calendar
 from app.core.metrics.collector import MetricsCollector
 from app.core.risk.costs import PLANS, CostModel
 from app.core.risk.growth import GrowthPolicy, effective_equity
+from app.core.risk.paper_ledger import PaperLedger
 from app.db.repositories.trade_repo import TradeRepo
 from app.monitoring.logger import system_logger
 
@@ -35,10 +36,12 @@ class DailySummaryJob:
         cost_model: CostModel | None = None,
         growth: GrowthPolicy | None = None,
         capital_limit: Decimal | None = None,
+        paper_ledger: PaperLedger | None = None,
     ) -> None:
         self._cost_model = cost_model
         self._growth = growth
         self._capital_limit = capital_limit
+        self._paper_ledger = paper_ledger
         self._broker = broker
         self._session_factory = session_factory
         self._cache = cache
@@ -92,6 +95,7 @@ class DailySummaryJob:
             *self._fee_lines(opened, closed),
             f"Trades opened today: {len(opened)}",
             f"Trades closed today: {len(closed)}",
+            *await self._ledger_lines(),
             *await self._growth_lines(),
             "",
             f"Open positions: {len(open_trades)}",
@@ -147,11 +151,28 @@ class DailySummaryJob:
             )
         return lines
 
+    async def _ledger_lines(self) -> list[str]:
+        if self._paper_ledger is None:
+            return []
+        try:
+            state = await self._paper_ledger.state()
+        except Exception as exc:
+            return [f"Paper ledger: could not be read ({exc})"]
+        return [
+            f"Paper ledger (started ${self._paper_ledger.capital} on {self._paper_ledger.start}): "
+            f"equity ${state.equity:.2f}, cash ${state.cash:.2f} (${state.settled_cash:.2f} settled), "
+            f"realized ${state.realized_pnl:.2f}, unrealized ${state.unrealized_pnl:.2f}, "
+            f"fees ${state.fees:.2f}"
+        ]
+
     async def _growth_lines(self) -> list[str]:
         if self._growth is None:
             return []
         try:
-            equity = effective_equity(await self._broker.get_account_summary(), self._capital_limit)
+            summary = await self._broker.get_account_summary()
+            if self._paper_ledger is not None:
+                summary = await self._paper_ledger.apply(summary)
+            equity = effective_equity(summary, self._capital_limit)
         except Exception:
             return []
         state = "ON" if self._growth.is_active(equity) else "OFF"

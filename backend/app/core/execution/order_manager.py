@@ -82,6 +82,7 @@ from app.core.risk.manager import (
     ValidationResult,
 )
 from app.core.risk.manager import RiskRejectionError as RiskRejectionError
+from app.core.risk.paper_ledger import PaperLedger
 from app.monitoring.logger import AuditWriteError, audit_logger, error_logger, trading_logger
 from app.monitoring.logger import risk_logger as risk_logger
 
@@ -164,9 +165,11 @@ class OrderManager(
         entry_halt: Callable[[], Awaitable[str | None]] | None = None,
         shared_reservations: bool = False,
         entry_inputs: EntryInputs | None = None,
+        paper_ledger: PaperLedger | None = None,
     ) -> None:
         self._growth = growth
         self._entry_inputs = entry_inputs
+        self._paper_ledger = paper_ledger
         self._holds_lock = holds_lock
         self._entry_halt = entry_halt
         self._shared_reservations = shared_reservations
