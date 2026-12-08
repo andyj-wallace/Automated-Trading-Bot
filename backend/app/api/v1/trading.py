@@ -9,6 +9,7 @@ POST /api/v1/trading/unhalt   — Allow new entries again
 POST /api/v1/trading/flatten  — Halt and pause, then close every OPEN trade ({"confirm": "FLATTEN"})
 """
 
+from dataclasses import asdict
 from decimal import Decimal
 
 from fastapi import APIRouter, Body, Depends
@@ -20,8 +21,26 @@ from app.core.engine import TradingEngine
 from app.core.execution.flatten import flatten_positions
 from app.db.repositories.trade_repo import TradeRepo
 from app.dependencies import get_db, get_engine, get_leader_engine
+from app.monitoring.logger import system_logger
 
 router = APIRouter(prefix="/trading", tags=["trading"])
+
+
+async def _ledger_status(engine: TradingEngine) -> dict | None:
+    """The paper ledger's figures; None when it is off or can't be read."""
+    ledger = engine.paper_ledger
+    if ledger is None:
+        return None
+    try:
+        state = await ledger.state()
+    except Exception as exc:
+        system_logger.warning("Could not read the paper ledger", extra={"error": str(exc)})
+        return None
+    return {
+        "capital": str(ledger.capital),
+        "start": ledger.start.isoformat(),
+        **{name: str(value) for name, value in asdict(state).items()},
+    }
 
 
 @router.get("/status")
@@ -49,6 +68,7 @@ async def trading_status(
     return JSONResponse(
         content=ok(
             {
+                "paper_ledger": await _ledger_status(engine),
                 "paused": await engine.trading_state.is_paused(),
                 "entry_halt": await engine.trading_state.entry_halt(),
                 "market_open": engine.market_open(),

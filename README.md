@@ -157,7 +157,18 @@ The margin check represents the current implementation. Confirm the broker/accou
 
 These examples are estimates from the configured cost model, using 5 bps slippage per leg. They do not establish a minimum starting balance or a profitable strategy. Actual eligibility depends on price, stop distance, available cash and fees. Fees come out of the 1% budget, so the bot buys fewer shares than the stop distance alone allows: at $1,000 on Tiered, 20 shares would lose $10 plus $1.34 of fees and slippage at the stop, so it buys 17 (about $9.75 all-in), before gaps.
 
-`trades.pnl` is recorded profit after commissions, built from every fill in the `trade_fills` journal. A commission that IBKR reports after a trade has closed updates the journal but not `pnl`. The daily summary compares estimated and actual fees. `TRADING_CAPITAL_LIMIT` caps sizing equity; it does not create a separate small-account cash/equity ledger. A large paper account capped at $100 can still report $100 of sizing equity after a $10 loss. Record broker and experimental equity separately; small-account certification requires the virtual cash/equity ledger planned in the roadmap. The My Trades page shows the real broker balance. `GET /api/v1/trading/status` reports growth mode as `growth_mode`.
+`trades.pnl` is recorded profit after commissions, built from every fill in the `trade_fills` journal. A commission that IBKR reports after a trade has closed updates the journal but not `pnl`. The daily summary compares estimated and actual fees. `TRADING_CAPITAL_LIMIT` only caps sizing equity: a large paper account capped at $100 still sizes on $100 after a $10 loss. To test a small account properly, use the paper ledger below. The My Trades page shows the real broker balance. `GET /api/v1/trading/status` reports growth mode as `growth_mode`.
+
+**Paper ledger.** A ledger is a running record of money in and out. Set both values in `.env` to run a pretend small account inside your IBKR paper account:
+
+```
+PAPER_LEDGER_CAPITAL=100          # pretend starting balance in dollars
+PAPER_LEDGER_START=2026-12-08     # trades created from this day (US Eastern) belong to it
+```
+
+Position sizing, growth mode and the cash checks then use the ledger instead of IBKR's balance, so losing $10 of $100 leaves $90 to size from. It counts profit and loss on closed trades, the current value of open ones, commissions (estimated while IBKR has not reported them), cash set aside for orders still waiting to fill, and, on a cash account, sale money that can't be spent until the next trading day. An open position with no price yet is valued at its stop. `TRADING_CAPITAL_LIMIT` still applies on top if set. The daily summary and `paper_ledger` in `GET /api/v1/trading/status` report the figures next to the real account, which the My Trades page keeps showing.
+
+The ledger is worked out from the trade history, so a restart keeps it and a new `PAPER_LEDGER_START` begins a fresh experiment. Close all positions before starting one: trades from earlier days are left out. It does not model bank holidays that delay settlement, interest or dividends. Live mode refuses to start with it set.
 
 The break-even threshold is a cost filter; it does not predict the strategy's win rate. Include data, hosting and AI expenses in validation: a hypothetical $10/month costs $120/year, or 12% of $1,000 of capital before trading costs.
 

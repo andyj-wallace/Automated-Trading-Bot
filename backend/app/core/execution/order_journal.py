@@ -54,6 +54,10 @@ class OrderJournalMixin:
             "entry_inputs": None if self._entry_inputs is None else self._entry_inputs.policy(),
             "account_type": self._account_type,
             "protective_stops": self._protective_stops,
+            "paper_ledger": None if self._paper_ledger is None else {
+                "capital": str(self._paper_ledger.capital),
+                "start": self._paper_ledger.start.isoformat(),
+            },
         }
 
     def _decision_fields(

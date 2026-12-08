@@ -52,12 +52,14 @@ class OrderRecordsMixin:
 
         try:
             summary = await self._broker.get_account_summary()
+            if self._paper_ledger is not None:
+                summary = await self._paper_ledger.apply(summary)
         except Exception as exc:
             self._reject_entry(request, "ACCOUNT_UNAVAILABLE", f"could not read the account: {exc}")
         if not (summary.net_liquidation.is_finite() and summary.net_liquidation > 0):
             self._reject_entry(
                 request, "ACCOUNT_FACT_MISSING",
-                f"IBKR reports net liquidation {summary.net_liquidation}",
+                f"account net liquidation is {summary.net_liquidation}",
             )
         margin = self._account_type == "margin"
         if margin:
@@ -76,12 +78,15 @@ class OrderRecordsMixin:
         if funds is None or not funds.is_finite():
             self._reject_entry(request, "ACCOUNT_FACT_MISSING", f"IBKR did not report {label}")
         # IBKR refreshes account values about every 3 minutes, so reserve orders it may not have counted yet.
+        # The paper ledger counts fills at once, so it only needs the unfilled orders reserved.
         cutoff = datetime.now(UTC) - timedelta(minutes=5)
+        lagging = self._paper_ledger is None
         reserved = sum(
             (
                 (t.filled_quantity or t.quantity) * (t.entry_fill_price or t.entry_price)
                 for t in active_trades
-                if t.status in (TradeStatus.PENDING, TradeStatus.SUBMITTED) or t.executed_at >= cutoff
+                if t.status in (TradeStatus.PENDING, TradeStatus.SUBMITTED)
+                or (lagging and t.executed_at >= cutoff)
             ),
             Decimal("0"),
         )
