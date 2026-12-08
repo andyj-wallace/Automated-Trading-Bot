@@ -61,7 +61,9 @@ export interface BacktestMetrics {
   largest_winner: string;
   largest_loser: string;
   max_drawdown_pct: number;
-  sharpe_ratio: number;
+  sharpe_ratio: number | null;
+  sample_days: number;
+  inconclusive_reason: string | null;
   bars_tested: number;
   signals_generated: number;
   signals_rejected: number;

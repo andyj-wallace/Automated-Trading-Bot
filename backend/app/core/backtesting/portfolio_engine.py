@@ -14,6 +14,8 @@ Not modelled: day-trade time exits (needs intraday bars) and the circuit breaker
 
 All slots advance on one shared calendar. On each date, exits for every slot run
 before any entry. A trade still open on its symbol's last bar closes at that close.
+Account value is recorded at each date's close, from the first date a strategy has
+enough history (or from `trade_from`).
 
 Usage:
     engine = PortfolioBacktestEngine(RiskManager())
@@ -71,7 +73,7 @@ class PortfolioBacktestResult:
     """One BacktestResult per input slot, in slot order."""
 
     combined_equity_curve: list[tuple[datetime, Decimal]]
-    """Chronological (timestamp, cumulative_pnl) events — one entry per trade close."""
+    """(date, profit so far including open positions), one entry per simulated day."""
 
     combined_metrics: BacktestMetrics
     """Aggregate metrics computed across all trades from all slots."""
@@ -122,7 +124,10 @@ class PortfolioBacktestEngine:
         self,
         slots: list[PortfolioSlot],
         account_balance: Decimal,
+        *,
+        trade_from: datetime | None = None,
     ) -> PortfolioBacktestResult:
+        """Replay the slots; bars before `trade_from` are history only."""
         if not slots:
             raise ValueError("Need at least one slot to run a portfolio backtest.")
         if any(len(s.bars) < 2 for s in slots):
@@ -139,8 +144,17 @@ class PortfolioBacktestEngine:
         completed: list[list[SimulatedTrade]] = [[] for _ in slots]
         sig_generated = [0] * len(slots)
         rejected: list[Counter] = [Counter() for _ in slots]
-        equity_events: list[tuple[datetime, Decimal]] = []
+        equity_curve: list[tuple[datetime, Decimal]] = []
+        daily_pnl: list[list[Decimal]] = [[] for _ in slots]
+        closed_pnl = [Decimal("0")] * len(slots)
+        last_close = [Decimal("0")] * len(slots)
         cumulative_pnl = Decimal("0")
+        warmed_up = [
+            slot.bars[i].timestamp
+            for slot in slots
+            if (i := max(1, slot.strategy.min_history_bars() - 1)) < len(slot.bars)
+        ]
+        sample_from = trade_from or min(warmed_up, default=None)
 
         for now in sorted(set().union(*indexes)):
             # Slots with a bar today; each one's first bar is only history.
@@ -171,7 +185,7 @@ class PortfolioBacktestEngine:
                 sell_signalled.discard(si)
                 just_exited.add(si)
                 cumulative_pnl += trade.pnl  # type: ignore[operator]
-                equity_events.append((bar.timestamp, cumulative_pnl))
+                closed_pnl[si] += trade.pnl  # type: ignore[operator]
 
             balance = account_balance + cumulative_pnl if self._compound else account_balance
 
@@ -180,6 +194,8 @@ class PortfolioBacktestEngine:
                     continue
                 slot = slots[si]
                 bar = slot.bars[i]
+                if trade_from is not None and bar.timestamp < trade_from:
+                    continue
                 signal = await slot.strategy.generate_signal(MarketData(
                     symbol=slot.symbol,
                     current_price=bar.close,
@@ -203,17 +219,38 @@ class PortfolioBacktestEngine:
                 else:
                     open_trades[si] = opened
 
+            for si, index in enumerate(indexes):
+                if now in index:
+                    last_close[si] = slots[si].bars[index[now]].close
+            if sample_from is None or now < sample_from:
+                continue
+            values = list(closed_pnl)
+            for si, trade in open_trades.items():
+                if trade.entry_time <= now:  # approved today, filled tomorrow: not held yet
+                    values[si] += (
+                        (last_close[si] - trade.entry_price) * trade.quantity - trade.commission_paid
+                    )
+            for si, value in enumerate(values):
+                daily_pnl[si].append(value)
+            equity_curve.append((now, sum(values, Decimal("0"))))
+
+        # With trade_from, results cover only the window, not the warm-up before it.
+        windows = [
+            [b for b in slot.bars if trade_from is None or b.timestamp >= trade_from]
+            for slot in slots
+        ]
         per_strategy = [
             BacktestResult(
                 symbol=slot.symbol,
                 strategy_type=slot.strategy_type,
                 strategy_config=slot.strategy_config,
                 account_balance=account_balance,
-                start_time=slot.bars[0].timestamp,
+                start_time=(windows[si] or slot.bars)[0].timestamp,
                 end_time=slot.bars[-1].timestamp,
                 trades=completed[si],
                 metrics=self._metrics(
-                    completed[si], account_balance, len(slot.bars), sig_generated[si], rejected[si]
+                    completed[si], account_balance, len(windows[si]), sig_generated[si],
+                    rejected[si], daily_pnl[si],
                 ),
             )
             for si, slot in enumerate(slots)
@@ -221,16 +258,17 @@ class PortfolioBacktestEngine:
 
         return PortfolioBacktestResult(
             account_balance=account_balance,
-            start_time=min(s.bars[0].timestamp for s in slots),
+            start_time=min(r.start_time for r in per_strategy),
             end_time=max(s.bars[-1].timestamp for s in slots),
             per_strategy=per_strategy,
-            combined_equity_curve=equity_events,
+            combined_equity_curve=equity_curve,
             combined_metrics=self._metrics(
                 [t for trades in completed for t in trades],
                 account_balance,
-                sum(len(s.bars) for s in slots),
+                sum(len(w) for w in windows),
                 sum(sig_generated),
                 sum(rejected, Counter()),
+                [value for _, value in equity_curve],
             ),
         )
 
@@ -313,6 +351,7 @@ class PortfolioBacktestEngine:
         bars_tested: int,
         generated: int,
         rejected: Counter,
+        daily_pnl: list[Decimal],
     ) -> BacktestMetrics:
         metrics = _compute_metrics(
             trades=trades,
@@ -320,6 +359,7 @@ class PortfolioBacktestEngine:
             bars_tested=bars_tested,
             signals_generated=generated,
             signals_rejected=sum(rejected.values()),
+            daily_pnl=daily_pnl,
         )
         metrics.rejections = dict(rejected)
         return metrics
