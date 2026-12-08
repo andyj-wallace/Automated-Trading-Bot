@@ -25,6 +25,7 @@ Limitations (intentional scope):
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 
 from app.brokers.base import PriceBar
@@ -67,6 +68,7 @@ class BacktestingEngine:
         strategy_type: str = "unknown",
         strategy_config: dict | None = None,
         extra_bars: dict[str, list[PriceBar]] | None = None,
+        trade_from: datetime | None = None,
     ) -> BacktestResult:
         """
         Replay the strategy over `bars` and return a full BacktestResult.
@@ -80,6 +82,7 @@ class BacktestingEngine:
             extra_bars:       Bars for other symbols a strategy needs (e.g. SPY for a
                               regime filter); each step sees only bars dated <= the
                               current bar.
+            trade_from:       Bars before this are history only (warm-up).
         """
         if len(bars) < 2:
             raise ValueError("Need at least 2 bars to run a backtest.")
@@ -91,4 +94,5 @@ class BacktestingEngine:
             strategy_config=strategy_config or {},
             extra_bars=extra_bars or {},
         )
-        return (await self._portfolio.run([slot], account_balance)).per_strategy[0]
+        result = await self._portfolio.run([slot], account_balance, trade_from=trade_from)
+        return result.per_strategy[0]

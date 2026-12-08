@@ -49,8 +49,8 @@ class BacktestMetrics:
     largest_winner: Decimal
     largest_loser: Decimal
 
-    max_drawdown_pct: float      # peak-to-trough on cumulative equity, 0–100
-    sharpe_ratio: float          # annualised Sharpe (daily returns, rf=0)
+    max_drawdown_pct: float      # largest fall from a peak in daily account value, 0–100
+    sharpe_ratio: float | None   # annualised from daily returns; None when the sample is too small
 
     bars_tested: int
     signals_generated: int
@@ -58,6 +58,8 @@ class BacktestMetrics:
     total_commission_paid: Decimal = Decimal("0")
     ending_balance: Decimal = Decimal("0")  # initial balance + total_return
     rejections: dict[str, int] = field(default_factory=dict)  # rejection code -> count
+    sample_days: int = 0         # daily returns behind drawdown and Sharpe
+    inconclusive_reason: str | None = None
 
 
 @dataclass

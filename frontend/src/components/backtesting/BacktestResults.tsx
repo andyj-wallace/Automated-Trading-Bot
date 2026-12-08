@@ -28,9 +28,10 @@ export function BacktestResults({ result }: { result: BacktestResult }) {
           <MetricCard label="Ending Balance" value={`$${parseFloat(m.ending_balance).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} />
           <MetricCard label="Fees Paid" value={`$${parseFloat(m.total_commission_paid).toFixed(2)}`} />
           <MetricCard label="Max Drawdown" value={`${m.max_drawdown_pct.toFixed(2)}%`} valueClass="text-red-400" />
-          <MetricCard label="Sharpe Ratio" value={m.sharpe_ratio.toFixed(3)} />
+          <MetricCard label="Sharpe Ratio" value={m.sharpe_ratio?.toFixed(3) ?? "n/a"} />
           <MetricCard label="Bars Tested" value={String(m.bars_tested)} />
         </div>
+        {m.inconclusive_reason && <p className="mt-3 text-xs text-amber-400">{m.inconclusive_reason}</p>}
       </div>
 
       <div className="flex gap-4 text-xs text-gray-500">

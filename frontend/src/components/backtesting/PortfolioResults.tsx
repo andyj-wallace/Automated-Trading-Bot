@@ -25,12 +25,13 @@ export function PortfolioResults({ result }: { result: PortfolioBacktestResult }
           <MetricCard label="Win Rate" value={`${m.win_rate_pct.toFixed(1)}%`} valueClass={m.win_rate_pct >= 50 ? "text-emerald-400" : "text-amber-400"} />
           <MetricCard label="Trades" value={`${m.win_count}W / ${m.loss_count}L`} />
           <MetricCard label="Max Drawdown" value={`${m.max_drawdown_pct.toFixed(2)}%`} valueClass="text-red-400" />
-          <MetricCard label="Sharpe Ratio" value={m.sharpe_ratio.toFixed(3)} />
+          <MetricCard label="Sharpe Ratio" value={m.sharpe_ratio?.toFixed(3) ?? "n/a"} />
           <MetricCard label="Ending Balance" value={`$${parseFloat(m.ending_balance).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} />
           <MetricCard label="Fees Paid" value={`$${parseFloat(m.total_commission_paid).toFixed(2)}`} />
           <MetricCard label="Signals" value={`${m.signals_generated} generated`} />
           <MetricCard label="Rejected" value={`${m.signals_rejected} by risk`} valueClass={m.signals_rejected > 0 ? "text-amber-400" : "text-gray-200"} />
         </div>
+        {m.inconclusive_reason && <p className="mt-3 text-xs text-amber-400">{m.inconclusive_reason}</p>}
       </div>
 
       {/* Equity curve */}
@@ -84,7 +85,7 @@ export function PortfolioResults({ result }: { result: PortfolioBacktestResult }
                       {pm ? `${pm.max_drawdown_pct.toFixed(2)}%` : "—"}
                     </td>
                     <td className="py-2 text-right text-gray-400 tabular-nums">
-                      {pm ? pm.sharpe_ratio.toFixed(3) : "—"}
+                      {pm?.sharpe_ratio?.toFixed(3) ?? "—"}
                     </td>
                   </tr>
                 );

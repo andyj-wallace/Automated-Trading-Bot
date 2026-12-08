@@ -371,19 +371,15 @@ Not bugs:
 
 Everything here runs on the paper account. Settings are in `.env.example`; terms are explained in the README's Growth mode section.
 
-### 1. Make historical and paper validation representative
-
-- [ ] **P2 / AR-10 (metrics) — Correct metrics and chronological validation.** Build marked-to-market equity returns for drawdown and Sharpe in `backtesting/metrics.py`. Extend `walk_forward.py` with rolling evaluations, prior-history warm-up, extra-symbol history and the same cost settings and exit rules as the backtest API. Separate training/tuning from untouched evaluation data; use purging/embargo where overlapping labels require it. Done when sparse samples are inconclusive, regime-filter inputs are present, and statistics use their documented sampling period.
-
-### 2. Validate growth mode on paper
+### 1. Validate growth mode on paper
 
 1. [ ] Check your IBKR pricing plan (Client Portal: Settings > Account Settings > Pricing) and set `COMMISSION_PLAN`. Validate eligibility using the configured cost model, current prices and actual stop distances; the example equity thresholds in the README are not guarantees of entry.
 2. [ ] Set `TRADING_CAPITAL_LIMIT=100` and `ACCOUNT_TYPE=cash` for initial rejection/operational checks. Enable `trend_pullback` with currently affordable ETFs from the configured `GROWTH_UNIVERSE`; check prices and sufficient history for each symbol and its market filter. For small-account certification also set `PAPER_LEDGER_CAPITAL` and `PAPER_LEDGER_START` (README, Paper ledger); the sizing cap alone does not reproduce account losses or settlement.
 3. [ ] Run one week at 100. Confirm zero-size and fee-ineligible signals are blocked with `ZERO_QUANTITY` or `RISK_REJECTED` / `COSTS_TOO_HIGH`, respectively. Check `growth_mode` and the daily summary against policy. Record no-trade periods as valid outcomes; this interval tests behavior, not profitability.
 4. [ ] Run two or more weeks at experimental capital that passes configured fee and whole-share checks. Verify ledger equity/cash, recorded commissions, net P&L, broker-confirmed protective stops and position limits. Reconcile fee estimates with execution reports and the actual pricing plan.
-5. [ ] After simulation parity and metric repairs, backtest `trend_pullback` on 5 ETFs over 5 years, starting at $100, $300 and $1,000 on both fee plans. Record dataset versions, symbols, configurations, dates, trade count, turnover, time invested, net expectancy, marked-to-market drawdown, return and fees. Compare with cash and a passive benchmark, and include allocated hosting/data/AI costs. Require informative untouched out-of-sample results at the intended capital; positive in-sample return or a 45% cost-filter pass does not establish an edge.
+5. [ ] Backtest `trend_pullback` on 5 ETFs over 5 years, starting at $100, $300 and $1,000 on both fee plans. Record dataset versions, symbols, configurations, dates, trade count, turnover, time invested, net expectancy, marked-to-market drawdown, return and fees. Compare with cash and a passive benchmark, and include allocated hosting/data/AI costs. Require informative untouched out-of-sample results at the intended capital; positive in-sample return or a 45% cost-filter pass does not establish an edge.
 
-### 3. Paper soak: 5 trading days in a row
+### 2. Paper soak: 5 trading days in a row
 
 Run the production stack (`scripts/bot.sh up`) on paper with the settings chosen above. This is operational acceptance after the repairs, not proof of profitability. Keep a dated evidence log outside the append-only broker audit log.
 
@@ -407,7 +403,7 @@ Run once during the soak:
 - [ ] Run `scripts/backup.sh` and restore the dump into a scratch database (DEPLOYMENT.md section 6).
 - [ ] In an isolated test setup, inject partial fills, cancel races, duplicate delivery, mandatory audit-write failure, unavailable account data, leadership loss and failed startup recovery. Preserve evidence that no forbidden new risk was submitted and every confirmed fill remained accounted for.
 
-### 4. Go live (separate change)
+### 3. Go live (separate change)
 
 - [ ] Complete the execution, authorization, simulation and paper gates above, plus the account-risk requirements below. Prepare a separate live-deployment review covering account-mode guards, credentials, Gateway configuration, broker/account restrictions, capital limits, operating cost, monitoring and rollback. The current runbook is paper-only; passing validation does not authorize a switch. Any live deployment requires your explicit go-ahead and an approved runbook.
 
@@ -426,7 +422,7 @@ Fill accounting and reconciliation are done; the order-state and fill-journal co
 
 ## Strategy families (after the validation gates)
 
-Implements the strategy ideas in the Backlog below. Start only after "Before live money" section 1 is done: a new strategy is worthless if backtests can't be trusted. Everything ships **disabled** (seeding already creates a disabled row per registered type) and is enabled on paper only after its backtest passes.
+Implements the strategy ideas in the Backlog below. Everything ships **disabled** (seeding already creates a disabled row per registered type) and is enabled on paper only after its backtest passes.
 
 Order is by what each family needs. Phases 1 and 2 fit the engine as it is. Phases 3 and 4 need things that were forbidden until now (shorting, options), so they are built only behind off-by-default switches; see "Gating rules for phases 3 and 4".
 

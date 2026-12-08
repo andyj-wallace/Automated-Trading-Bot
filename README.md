@@ -220,7 +220,11 @@ Strategies use completed daily bars, refreshed at 16:30 ET; the two day-trade st
 
 Backtests apply the same entry limits as live trading, read from your settings: one trade per symbol, the 1% and portfolio risk caps, no margin (open positions plus the new one can't be worth more than the account), the growth-mode symbol list and position limit, and cash for the order plus its fee. Rejected buys are counted by reason in the result's `rejections`. They also apply the live exits: stop, target, the strategy's SELL signal (sold at the next day's open), the trailing stop (the stop moves up behind a winning trade; daily bars hide the order of prices within a day, so a raised stop applies from the next day) and the `STALE_TRADE_MAX_DAYS` timeout. Portfolio runs move all symbols through the same dates, even when their histories differ in length. Not simulated: the circuit breaker, day-trade time exits and bank holidays that delay settlement.
 
-Reported drawdown uses closed-trade P&L, and Sharpe treats per-trade observations as daily returns. A chronological train/test helper exists, but rolling validation, extra-symbol history support, the trailing and stale exits in that helper and marked-to-market metrics remain open work. Current results support investigation; they are insufficient for live approval.
+**Reading the results.** Max drawdown is the biggest fall from a high point in the account's value, measured at the end of each simulated day with open positions at that day's closing price, so a loss counts while the trade is still open. The Sharpe ratio is return compared with how much it swings (higher is steadier), annualised from those daily values with a risk-free rate of 0. With fewer than 20 trades or 60 days the sample is too small to judge: Sharpe shows `n/a` and the page says why. Days before a strategy has enough history are not counted.
+
+**Walk-forward testing** checks a strategy on data it was not tuned on, to catch settings that only fit the past. It is a Python helper (`app/core/backtesting/walk_forward.py`), not a page: `evaluate_rolling` moves a tuning window and a following test window through the history, gives each run the earlier bars as warm-up and the history of any market-filter symbol, and uses the same limits, fees and exit rules as the Backtesting page. A window with fewer than 5 trades, or fewer than 20 test trades in all, is reported as inconclusive. It does not search for settings.
+
+Backtest results support investigation; on their own they are not enough to approve live trading.
 
 ## Pages
 
