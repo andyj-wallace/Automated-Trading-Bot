@@ -154,6 +154,10 @@ class RiskManager:
         self._max_breakeven_win_rate = max_breakeven_win_rate
         self._growth = growth
 
+    @property
+    def growth(self) -> GrowthPolicy | None:
+        return self._growth
+
     def policy(self) -> dict:
         """The settings this manager judges entries by, as JSON-ready strings."""
         cost, growth = self._cost_model, self._growth

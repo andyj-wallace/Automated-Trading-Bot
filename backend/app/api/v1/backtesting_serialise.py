@@ -53,12 +53,15 @@ def _serialise_metrics(m: BacktestMetrics) -> dict:
         "largest_winner": str(m.largest_winner),
         "largest_loser": str(m.largest_loser),
         "max_drawdown_pct": round(m.max_drawdown_pct, 4),
-        "sharpe_ratio": round(m.sharpe_ratio, 4),
+        "sharpe_ratio": None if m.sharpe_ratio is None else round(m.sharpe_ratio, 4),
+        "sample_days": m.sample_days,
+        "inconclusive_reason": m.inconclusive_reason,
         "bars_tested": m.bars_tested,
         "signals_generated": m.signals_generated,
         "signals_rejected": m.signals_rejected,
         "ending_balance": str(m.ending_balance),
         "total_commission_paid": str(m.total_commission_paid),
+        "rejections": m.rejections,
     }
 
 

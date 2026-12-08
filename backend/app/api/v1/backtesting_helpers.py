@@ -17,35 +17,18 @@ from app.api.v1.backtesting_models import (
 from app.api.v1.schemas import err
 from app.brokers.base import PriceBar
 from app.config import get_settings
+from app.core.backtesting.policy import backtest_policy
 from app.core.backtesting.portfolio_engine import PortfolioBacktestEngine, PortfolioSlot
-from app.core.risk.costs import PLANS, CostModel
 from app.core.risk.manager import RiskManager
 from app.core.strategy_engine.registry import registry
 from app.db.repositories.ohlcv_repo import OHLCVRepo
 
 
 def _build_costs(body: BacktestRunRequest | PortfolioBacktestRunRequest) -> tuple[RiskManager, dict]:
-    """
-    Risk manager and engine kwargs for the requested fee schedule.
-
-    "legacy" keeps today's engines exactly (flat $1 per leg, default RiskManager). Anything else
-    uses the broker's real schedule, and the fee gate rejects in backtests as it would live.
-    Growth-mode universe and position limits are not applied in backtests.
-    """
-    if body.commission_plan == "legacy":
-        return RiskManager(), {"compound": body.compound}
-    settings = get_settings()
-    cost_model = CostModel(PLANS[body.commission_plan], Decimal(body.slippage_bps))
-    risk_manager = RiskManager(
-        min_reward_to_risk=settings.min_reward_to_risk,
-        cost_model=cost_model,
-        max_breakeven_win_rate=settings.max_breakeven_win_rate,
+    """Live trading's limits and exit rules, with the request's fee schedule."""
+    return backtest_policy(
+        get_settings(), body.commission_plan, Decimal(body.slippage_bps), body.compound
     )
-    return risk_manager, {
-        "slippage_pct": cost_model.slippage_bps / Decimal("10000"),
-        "cost_model": cost_model,
-        "compound": body.compound,
-    }
 
 
 def _to_price_bars(db_bars) -> list[PriceBar]:

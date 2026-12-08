@@ -157,7 +157,18 @@ The margin check represents the current implementation. Confirm the broker/accou
 
 These examples are estimates from the configured cost model, using 5 bps slippage per leg. They do not establish a minimum starting balance or a profitable strategy. Actual eligibility depends on price, stop distance, available cash and fees. Fees come out of the 1% budget, so the bot buys fewer shares than the stop distance alone allows: at $1,000 on Tiered, 20 shares would lose $10 plus $1.34 of fees and slippage at the stop, so it buys 17 (about $9.75 all-in), before gaps.
 
-`trades.pnl` is recorded profit after commissions, built from every fill in the `trade_fills` journal. A commission that IBKR reports after a trade has closed updates the journal but not `pnl`. The daily summary compares estimated and actual fees. `TRADING_CAPITAL_LIMIT` caps sizing equity; it does not create a separate small-account cash/equity ledger. A large paper account capped at $100 can still report $100 of sizing equity after a $10 loss. Record broker and experimental equity separately; small-account certification requires the virtual cash/equity ledger planned in the roadmap. The My Trades page shows the real broker balance. `GET /api/v1/trading/status` reports growth mode as `growth_mode`.
+`trades.pnl` is recorded profit after commissions, built from every fill in the `trade_fills` journal. A commission that IBKR reports after a trade has closed updates the journal but not `pnl`. The daily summary compares estimated and actual fees. `TRADING_CAPITAL_LIMIT` only caps sizing equity: a large paper account capped at $100 still sizes on $100 after a $10 loss. To test a small account properly, use the paper ledger below. The My Trades page shows the real broker balance. `GET /api/v1/trading/status` reports growth mode as `growth_mode`.
+
+**Paper ledger.** A ledger is a running record of money in and out. Set both values in `.env` to run a pretend small account inside your IBKR paper account:
+
+```
+PAPER_LEDGER_CAPITAL=100          # pretend starting balance in dollars
+PAPER_LEDGER_START=2026-12-08     # trades created from this day (US Eastern) belong to it
+```
+
+Position sizing, growth mode and the cash checks then use the ledger instead of IBKR's balance, so losing $10 of $100 leaves $90 to size from. It counts profit and loss on closed trades, the current value of open ones, commissions (estimated while IBKR has not reported them), cash set aside for orders still waiting to fill, and, on a cash account, sale money that can't be spent until the next trading day. An open position with no price yet is valued at its stop. `TRADING_CAPITAL_LIMIT` still applies on top if set. The daily summary and `paper_ledger` in `GET /api/v1/trading/status` report the figures next to the real account, which the My Trades page keeps showing.
+
+The ledger is worked out from the trade history, so a restart keeps it and a new `PAPER_LEDGER_START` begins a fresh experiment. Close all positions before starting one: trades from earlier days are left out. It does not model bank holidays that delay settlement, interest or dividends. Live mode refuses to start with it set.
 
 The break-even threshold is a cost filter; it does not predict the strategy's win rate. Include data, hosting and AI expenses in validation: a hypothetical $10/month costs $120/year, or 12% of $1,000 of capital before trading costs.
 
@@ -205,9 +216,15 @@ These settings are not in `.env.example` yet. When you add them to `.env`, add t
 
 Strategies use completed daily bars, refreshed at 16:30 ET; the two day-trade strategies also use 5-minute bars. Configure them on the Strategies page; changes apply on the next cycle without a restart.
 
-**Backtesting** runs one strategy or a portfolio on stored daily bars. Fee schedule and compounding are options, and the Small account preset applies a $100 balance, Fixed fees and compounding. A bar that gaps past a stop or target fills at its open. Each run needs enough history to warm up: a 50/200 average needs 200 bars before it can trade. The day-trade strategies can't be backtested. Backtests do not simulate signal exits.
+**Backtesting** runs one strategy or a portfolio on stored daily bars. Fee schedule and compounding are options, and the Small account preset applies a $100 balance, Fixed fees and compounding. A bar that gaps past a stop or target fills at its open. Each run needs enough history to warm up: a 50/200 average needs 200 bars before it can trade. The day-trade strategies can't be backtested.
 
-Backtests do not yet share all execution constraints: growth-universe and position limits, aggregate capital reservations and settlement behavior are incomplete. The review reproduced about $2,001 of simultaneous simulated positions on $1,000 while execution rejects the second order. Reported drawdown uses closed-trade P&L, and Sharpe treats per-trade observations as daily returns. A chronological train/test helper exists, but rolling validation, extra-symbol history support in that helper and marked-to-market metrics remain open work. Current results support investigation; they are insufficient for live approval.
+Backtests apply the same entry limits as live trading, read from your settings: one trade per symbol, the 1% and portfolio risk caps, no margin (open positions plus the new one can't be worth more than the account), the growth-mode symbol list and position limit, and cash for the order plus its fee. Rejected buys are counted by reason in the result's `rejections`. They also apply the live exits: stop, target, the strategy's SELL signal (sold at the next day's open), the trailing stop (the stop moves up behind a winning trade; daily bars hide the order of prices within a day, so a raised stop applies from the next day) and the `STALE_TRADE_MAX_DAYS` timeout. Portfolio runs move all symbols through the same dates, even when their histories differ in length. Not simulated: the circuit breaker, day-trade time exits and bank holidays that delay settlement.
+
+**Reading the results.** Max drawdown is the biggest fall from a high point in the account's value, measured at the end of each simulated day with open positions at that day's closing price, so a loss counts while the trade is still open. The Sharpe ratio is return compared with how much it swings (higher is steadier), annualised from those daily values with a risk-free rate of 0. With fewer than 20 trades or 60 days the sample is too small to judge: Sharpe shows `n/a` and the page says why. Days before a strategy has enough history are not counted.
+
+**Walk-forward testing** checks a strategy on data it was not tuned on, to catch settings that only fit the past. It is a Python helper (`app/core/backtesting/walk_forward.py`), not a page: `evaluate_rolling` moves a tuning window and a following test window through the history, gives each run the earlier bars as warm-up and the history of any market-filter symbol, and uses the same limits, fees and exit rules as the Backtesting page. A window with fewer than 5 trades, or fewer than 20 test trades in all, is reported as inconclusive. It does not search for settings.
+
+Backtest results support investigation; on their own they are not enough to approve live trading.
 
 ## Pages
 

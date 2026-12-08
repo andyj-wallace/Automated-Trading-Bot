@@ -14,6 +14,7 @@ from app.core.events import publish_system_alert
 from app.core.execution.entry_inputs import EntryInputError, Quote
 from app.core.risk.exposure import reserved_risk
 from app.core.risk.manager import RiskRejectionError, TradeRequest, ValidationResult
+from app.core.risk.shared_rules import holdings_refusal
 from app.monitoring.logger import error_logger, risk_logger, trading_logger
 
 NOT_LEADER = "NOT_LEADER: this process does not hold the engine lock"
@@ -57,36 +58,17 @@ class OrderEntryMixin:
             raise RiskRejectionError(reason=reason, request=request)
         current_aggregate_risk = sum((reserved_risk(t) for t in active_trades), Decimal("0"))
         validation = self._risk_manager.validate(request, current_aggregate_risk)
-        position_value = request.quantity * request.entry_price + sum(
-            (
+        refusal = holdings_refusal(
+            request.quantity * request.entry_price,
+            request.account_balance,
+            [
                 (t.filled_quantity or t.quantity) * (t.entry_fill_price or t.entry_price)
                 for t in active_trades
-            ),
-            Decimal("0"),
+            ],
+            self._growth,
         )
-        if position_value > request.account_balance:
-            reason = (
-                f"NOTIONAL_LIMIT_EXCEEDED: open positions plus this trade would be worth "
-                f"{position_value}, more than the account ({request.account_balance}); "
-                "the bot never trades on margin"
-            )
-            risk_logger.warning(
-                "OrderManager: trade rejected, total position value above account value",
-                extra={"trade_id": str(request.trade_id), "symbol": symbol,
-                       "position_value": str(position_value)},
-            )
-            raise RiskRejectionError(reason=reason, request=request)
-
-        if (
-            self._growth is not None
-            and self._growth.is_active(request.account_balance)
-            and len(active_trades) >= self._growth.max_open_positions
-        ):
-            self._reject_entry(
-                request, "GROWTH_MAX_POSITIONS",
-                f"growth mode allows {self._growth.max_open_positions} active trades; "
-                f"{len(active_trades)} already active",
-            )
+        if refusal:
+            self._reject_entry(request, *refusal)
         if self._account_type is not None:
             await self._check_account_rules(request, active_trades)
         return validation
