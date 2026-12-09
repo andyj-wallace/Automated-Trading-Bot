@@ -6,9 +6,9 @@ import { MetricCard } from "./Field";
 // ---------------------------------------------------------------------------
 
 export function BacktestResults({ result }: { result: BacktestResult }) {
-  const m = result.metrics;
-  if (!m) return null;
-  const totalReturn = parseFloat(m.total_return);
+  const metrics = result.metrics;
+  if (!metrics) return null;
+  const totalReturn = parseFloat(metrics.total_return);
 
   return (
     <div className="flex flex-col gap-4">
@@ -21,23 +21,23 @@ export function BacktestResults({ result }: { result: BacktestResult }) {
         </h3>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <MetricCard label="Total Return" value={`${totalReturn >= 0 ? "+" : ""}$${Math.abs(totalReturn).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} valueClass={totalReturn >= 0 ? "text-emerald-400" : "text-red-400"} />
-          <MetricCard label="Return %" value={`${m.total_return_pct >= 0 ? "+" : ""}${m.total_return_pct.toFixed(2)}%`} valueClass={m.total_return_pct >= 0 ? "text-emerald-400" : "text-red-400"} />
-          <MetricCard label="Win Rate" value={`${m.win_rate_pct.toFixed(1)}%`} valueClass={m.win_rate_pct >= 50 ? "text-emerald-400" : "text-amber-400"} />
-          <MetricCard label="Trades" value={`${m.win_count}W / ${m.loss_count}L`} />
-          <MetricCard label="Avg Trade P&L" value={`$${parseFloat(m.avg_trade_pnl).toFixed(2)}`} />
-          <MetricCard label="Ending Balance" value={`$${parseFloat(m.ending_balance).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} />
-          <MetricCard label="Fees Paid" value={`$${parseFloat(m.total_commission_paid).toFixed(2)}`} />
-          <MetricCard label="Max Drawdown" value={`${m.max_drawdown_pct.toFixed(2)}%`} valueClass="text-red-400" />
-          <MetricCard label="Sharpe Ratio" value={m.sharpe_ratio?.toFixed(3) ?? "n/a"} />
-          <MetricCard label="Bars Tested" value={String(m.bars_tested)} />
+          <MetricCard label="Return %" value={`${metrics.total_return_pct >= 0 ? "+" : ""}${metrics.total_return_pct.toFixed(2)}%`} valueClass={metrics.total_return_pct >= 0 ? "text-emerald-400" : "text-red-400"} />
+          <MetricCard label="Win Rate" value={`${metrics.win_rate_pct.toFixed(1)}%`} valueClass={metrics.win_rate_pct >= 50 ? "text-emerald-400" : "text-amber-400"} />
+          <MetricCard label="Trades" value={`${metrics.win_count}W / ${metrics.loss_count}L`} />
+          <MetricCard label="Avg Trade P&L" value={`$${parseFloat(metrics.avg_trade_pnl).toFixed(2)}`} />
+          <MetricCard label="Ending Balance" value={`$${parseFloat(metrics.ending_balance).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} />
+          <MetricCard label="Fees Paid" value={`$${parseFloat(metrics.total_commission_paid).toFixed(2)}`} />
+          <MetricCard label="Max Drawdown" value={`${metrics.max_drawdown_pct.toFixed(2)}%`} valueClass="text-red-400" />
+          <MetricCard label="Sharpe Ratio" value={metrics.sharpe_ratio?.toFixed(3) ?? "n/a"} />
+          <MetricCard label="Bars Tested" value={String(metrics.bars_tested)} />
         </div>
-        {m.inconclusive_reason && <p className="mt-3 text-xs text-amber-400">{m.inconclusive_reason}</p>}
+        {metrics.inconclusive_reason && <p className="mt-3 text-xs text-amber-400">{metrics.inconclusive_reason}</p>}
       </div>
 
       <div className="flex gap-4 text-xs text-gray-500">
-        <span>Signals generated: <span className="text-gray-300">{m.signals_generated}</span></span>
-        <span>Rejected by risk: <span className="text-amber-400">{m.signals_rejected}</span></span>
-        <span>Executed: <span className="text-gray-300">{m.trade_count}</span></span>
+        <span>Signals generated: <span className="text-gray-300">{metrics.signals_generated}</span></span>
+        <span>Rejected by risk: <span className="text-amber-400">{metrics.signals_rejected}</span></span>
+        <span>Executed: <span className="text-gray-300">{metrics.trade_count}</span></span>
       </div>
 
       {result.trades.length > 0 && (
@@ -58,21 +58,21 @@ export function BacktestResults({ result }: { result: BacktestResult }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-800/50">
-                {result.trades.map((t) => {
-                  const pnl = t.pnl ? parseFloat(t.pnl) : null;
+                {result.trades.map((trade) => {
+                  const pnl = trade.pnl ? parseFloat(trade.pnl) : null;
                   return (
-                    <tr key={t.trade_id} className="hover:bg-gray-800/30">
+                    <tr key={trade.trade_id} className="hover:bg-gray-800/30">
                       <td className="py-1.5 text-gray-400">
-                        {new Date(t.entry_time).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" })}
+                        {new Date(trade.entry_time).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" })}
                       </td>
-                      <td className="py-1.5 text-right text-gray-300 tabular-nums">${parseFloat(t.entry_price).toFixed(2)}</td>
-                      <td className="py-1.5 text-right text-gray-300 tabular-nums">{t.exit_price ? `$${parseFloat(t.exit_price).toFixed(2)}` : "—"}</td>
-                      <td className="py-1.5 text-right text-gray-400 tabular-nums">{t.quantity}</td>
+                      <td className="py-1.5 text-right text-gray-300 tabular-nums">${parseFloat(trade.entry_price).toFixed(2)}</td>
+                      <td className="py-1.5 text-right text-gray-300 tabular-nums">{trade.exit_price ? `$${parseFloat(trade.exit_price).toFixed(2)}` : "—"}</td>
+                      <td className="py-1.5 text-right text-gray-400 tabular-nums">{trade.quantity}</td>
                       <td className={`py-1.5 text-right tabular-nums font-medium ${pnl === null ? "text-gray-500" : pnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
                         {pnl === null ? "—" : `${pnl >= 0 ? "+" : ""}$${Math.abs(pnl).toFixed(2)}`}
                       </td>
                       <td className="py-1.5 pl-3 text-gray-500 capitalize">
-                        {t.exit_reason?.toLowerCase().replace("_", " ") ?? "—"}
+                        {trade.exit_reason?.toLowerCase().replace("_", " ") ?? "—"}
                       </td>
                     </tr>
                   );

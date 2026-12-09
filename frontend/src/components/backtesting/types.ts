@@ -31,7 +31,7 @@ export interface PortfolioBacktestResult {
   start_time: string;
   end_time: string;
   per_strategy: BacktestResult[];
-  combined_equity_curve: [string, string][];
+  combined_equity_curve: [timestamp: string, cumulativePnl: string][];
   combined_metrics: BacktestMetrics;
 }
 

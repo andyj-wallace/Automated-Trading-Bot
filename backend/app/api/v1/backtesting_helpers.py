@@ -25,7 +25,7 @@ from app.db.repositories.ohlcv_repo import OHLCVRepo
 
 
 def _build_costs(body: BacktestRunRequest | PortfolioBacktestRunRequest) -> tuple[RiskManager, dict]:
-    """Live trading's limits and exit rules, with the request's fee schedule."""
+    """Capture live risk limits, exit rules and the requested fee schedule when queuing the job."""
     return backtest_policy(
         get_settings(), body.commission_plan, Decimal(body.slippage_bps), body.compound
     )

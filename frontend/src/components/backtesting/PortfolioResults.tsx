@@ -6,8 +6,8 @@ import { MetricCard } from "./Field";
 // ---------------------------------------------------------------------------
 
 export function PortfolioResults({ result }: { result: PortfolioBacktestResult }) {
-  const m = result.combined_metrics;
-  const totalReturn = parseFloat(m.total_return);
+  const combinedMetrics = result.combined_metrics;
+  const totalReturn = parseFloat(combinedMetrics.total_return);
 
   return (
     <div className="flex flex-col gap-4">
@@ -21,17 +21,17 @@ export function PortfolioResults({ result }: { result: PortfolioBacktestResult }
         </h3>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <MetricCard label="Total Return" value={`${totalReturn >= 0 ? "+" : ""}$${Math.abs(totalReturn).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} valueClass={totalReturn >= 0 ? "text-emerald-400" : "text-red-400"} />
-          <MetricCard label="Return %" value={`${m.total_return_pct >= 0 ? "+" : ""}${m.total_return_pct.toFixed(2)}%`} valueClass={m.total_return_pct >= 0 ? "text-emerald-400" : "text-red-400"} />
-          <MetricCard label="Win Rate" value={`${m.win_rate_pct.toFixed(1)}%`} valueClass={m.win_rate_pct >= 50 ? "text-emerald-400" : "text-amber-400"} />
-          <MetricCard label="Trades" value={`${m.win_count}W / ${m.loss_count}L`} />
-          <MetricCard label="Max Drawdown" value={`${m.max_drawdown_pct.toFixed(2)}%`} valueClass="text-red-400" />
-          <MetricCard label="Sharpe Ratio" value={m.sharpe_ratio?.toFixed(3) ?? "n/a"} />
-          <MetricCard label="Ending Balance" value={`$${parseFloat(m.ending_balance).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} />
-          <MetricCard label="Fees Paid" value={`$${parseFloat(m.total_commission_paid).toFixed(2)}`} />
-          <MetricCard label="Signals" value={`${m.signals_generated} generated`} />
-          <MetricCard label="Rejected" value={`${m.signals_rejected} by risk`} valueClass={m.signals_rejected > 0 ? "text-amber-400" : "text-gray-200"} />
+          <MetricCard label="Return %" value={`${combinedMetrics.total_return_pct >= 0 ? "+" : ""}${combinedMetrics.total_return_pct.toFixed(2)}%`} valueClass={combinedMetrics.total_return_pct >= 0 ? "text-emerald-400" : "text-red-400"} />
+          <MetricCard label="Win Rate" value={`${combinedMetrics.win_rate_pct.toFixed(1)}%`} valueClass={combinedMetrics.win_rate_pct >= 50 ? "text-emerald-400" : "text-amber-400"} />
+          <MetricCard label="Trades" value={`${combinedMetrics.win_count}W / ${combinedMetrics.loss_count}L`} />
+          <MetricCard label="Max Drawdown" value={`${combinedMetrics.max_drawdown_pct.toFixed(2)}%`} valueClass="text-red-400" />
+          <MetricCard label="Sharpe Ratio" value={combinedMetrics.sharpe_ratio?.toFixed(3) ?? "n/a"} />
+          <MetricCard label="Ending Balance" value={`$${parseFloat(combinedMetrics.ending_balance).toLocaleString("en-US", { minimumFractionDigits: 2 })}`} />
+          <MetricCard label="Fees Paid" value={`$${parseFloat(combinedMetrics.total_commission_paid).toFixed(2)}`} />
+          <MetricCard label="Signals" value={`${combinedMetrics.signals_generated} generated`} />
+          <MetricCard label="Rejected" value={`${combinedMetrics.signals_rejected} by risk`} valueClass={combinedMetrics.signals_rejected > 0 ? "text-amber-400" : "text-gray-200"} />
         </div>
-        {m.inconclusive_reason && <p className="mt-3 text-xs text-amber-400">{m.inconclusive_reason}</p>}
+        {combinedMetrics.inconclusive_reason && <p className="mt-3 text-xs text-amber-400">{combinedMetrics.inconclusive_reason}</p>}
       </div>
 
       {/* Equity curve */}
@@ -40,7 +40,7 @@ export function PortfolioResults({ result }: { result: PortfolioBacktestResult }
           <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">
             Combined Equity Curve
           </h3>
-          <EquityCurve curve={result.combined_equity_curve} />
+          <CumulativePnlCurve curve={result.combined_equity_curve} />
         </div>
       )}
 
@@ -63,29 +63,29 @@ export function PortfolioResults({ result }: { result: PortfolioBacktestResult }
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-800/50">
-              {result.per_strategy.map((ps, idx) => {
-                const pm = ps.metrics;
-                const pnl = pm ? parseFloat(pm.total_return) : 0;
+              {result.per_strategy.map((strategyResult, slotIndex) => {
+                const strategyMetrics = strategyResult.metrics;
+                const pnl = strategyMetrics ? parseFloat(strategyMetrics.total_return) : 0;
                 return (
-                  <tr key={idx} className="hover:bg-gray-800/30">
-                    <td className="py-2 font-medium text-gray-200">{ps.symbol}</td>
+                  <tr key={slotIndex} className="hover:bg-gray-800/30">
+                    <td className="py-2 font-medium text-gray-200">{strategyResult.symbol}</td>
                     <td className="py-2 text-gray-400 capitalize">
-                      {ps.strategy_type.replace(/_/g, " ")}
+                      {strategyResult.strategy_type.replace(/_/g, " ")}
                     </td>
                     <td className="py-2 text-right text-gray-300 tabular-nums">
-                      {pm ? `${pm.win_count}W / ${pm.loss_count}L` : "—"}
+                      {strategyMetrics ? `${strategyMetrics.win_count}W / ${strategyMetrics.loss_count}L` : "—"}
                     </td>
-                    <td className={`py-2 text-right tabular-nums ${pm && pm.win_rate_pct >= 50 ? "text-emerald-400" : "text-amber-400"}`}>
-                      {pm ? `${pm.win_rate_pct.toFixed(1)}%` : "—"}
+                    <td className={`py-2 text-right tabular-nums ${strategyMetrics && strategyMetrics.win_rate_pct >= 50 ? "text-emerald-400" : "text-amber-400"}`}>
+                      {strategyMetrics ? `${strategyMetrics.win_rate_pct.toFixed(1)}%` : "—"}
                     </td>
                     <td className={`py-2 text-right tabular-nums font-medium ${pnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                      {pm ? `${pnl >= 0 ? "+" : ""}$${Math.abs(pnl).toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                      {strategyMetrics ? `${pnl >= 0 ? "+" : ""}$${Math.abs(pnl).toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
                     </td>
                     <td className="py-2 text-right text-gray-400 tabular-nums">
-                      {pm ? `${pm.max_drawdown_pct.toFixed(2)}%` : "—"}
+                      {strategyMetrics ? `${strategyMetrics.max_drawdown_pct.toFixed(2)}%` : "—"}
                     </td>
                     <td className="py-2 text-right text-gray-400 tabular-nums">
-                      {pm?.sharpe_ratio?.toFixed(3) ?? "—"}
+                      {strategyMetrics?.sharpe_ratio?.toFixed(3) ?? "—"}
                     </td>
                   </tr>
                 );
@@ -102,12 +102,12 @@ export function PortfolioResults({ result }: { result: PortfolioBacktestResult }
 // Equity curve SVG
 // ---------------------------------------------------------------------------
 
-function EquityCurve({ curve }: { curve: [string, string][] }) {
+function CumulativePnlCurve({ curve }: { curve: PortfolioBacktestResult["combined_equity_curve"] }) {
   const W = 600;
   const H = 80;
   const PAD = 4;
 
-  const values = curve.map(([, v]) => parseFloat(v));
+  const values = curve.map(([, cumulativePnl]) => parseFloat(cumulativePnl));
   const minV = Math.min(0, ...values);
   const maxV = Math.max(0, ...values);
   const range = maxV - minV || 1;
@@ -118,7 +118,7 @@ function EquityCurve({ curve }: { curve: [string, string][] }) {
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
 
-  // Zero-line Y position
+  // Zero on this curve is the starting account balance.
   const zeroY = H - PAD - ((0 - minV) / range) * (H - PAD * 2);
   const finalPositive = values[values.length - 1] >= 0;
 

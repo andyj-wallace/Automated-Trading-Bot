@@ -1,4 +1,11 @@
-"""TradingEngine: builds, starts and stops every long-lived trading component."""
+"""Build, start and stop the long-lived trading components.
+
+The feed sends broker ticks to the position monitor and caches prices in Redis. The
+scheduler uses fresh quotes and stored bars to build trade requests. Scheduled and
+manual entries go through the same order manager for risk checks, journaling and
+broker submission. The reconciler compares broker orders and positions with stored
+trades. The dashboard WebSocket forwards price and trade events from Redis.
+"""
 
 from __future__ import annotations
 
@@ -96,6 +103,7 @@ class TradingEngine:
             allowed_modes=settings.entry_data_modes,
             clock=clock,
         )
+        # Strategy sizing and the order manager's cash check share the experiment's ledger.
         self.paper_ledger = (
             PaperLedger(
                 settings.paper_ledger_capital,

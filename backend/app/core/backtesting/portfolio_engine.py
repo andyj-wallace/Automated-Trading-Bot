@@ -137,40 +137,48 @@ class PortfolioBacktestEngine:
             {sym: [b.timestamp for b in series] for sym, series in slot.extra_bars.items()}
             for slot in slots
         ]
-        indexes = [{bar.timestamp: i for i, bar in enumerate(slot.bars)} for slot in slots]
+        bar_indices_by_slot = [
+            {bar.timestamp: bar_index for bar_index, bar in enumerate(slot.bars)}
+            for slot in slots
+        ]
 
         open_trades: dict[int, SimulatedTrade] = {}
         sell_signalled: set[int] = set()
         completed: list[list[SimulatedTrade]] = [[] for _ in slots]
-        sig_generated = [0] * len(slots)
+        buy_signal_counts = [0] * len(slots)
         rejected: list[Counter] = [Counter() for _ in slots]
         equity_curve: list[tuple[datetime, Decimal]] = []
         daily_pnl: list[list[Decimal]] = [[] for _ in slots]
         closed_pnl = [Decimal("0")] * len(slots)
         last_close = [Decimal("0")] * len(slots)
         cumulative_pnl = Decimal("0")
-        warmed_up = [
-            slot.bars[i].timestamp
+        history_ready_times = [
+            slot.bars[bar_index].timestamp
             for slot in slots
-            if (i := max(1, slot.strategy.min_history_bars() - 1)) < len(slot.bars)
+            if (bar_index := max(1, slot.strategy.min_history_bars() - 1)) < len(slot.bars)
         ]
-        sample_from = trade_from or min(warmed_up, default=None)
+        sample_from = trade_from or min(history_ready_times, default=None)
 
-        for now in sorted(set().union(*indexes)):
-            # Slots with a bar today; each one's first bar is only history.
-            due = [(si, index[now]) for si, index in enumerate(indexes) if index.get(now, 0) > 0]
+        for now in sorted(set().union(*bar_indices_by_slot)):
+            # Each slot's first bar supplies history for the following bar.
+            bars_today = [
+                (slot_index, index[now])
+                for slot_index, index in enumerate(bar_indices_by_slot)
+                if index.get(now, 0) > 0
+            ]
 
+            # Close positions across all slots before sizing entries against the shared balance.
             just_exited: set[int] = set()
-            for si, i in due:
-                trade = open_trades.get(si)
+            for slot_index, bar_index in bars_today:
+                trade = open_trades.get(slot_index)
                 if trade is None:
                     continue
-                bar = slots[si].bars[i]
+                bar = slots[slot_index].bars[bar_index]
                 filled = exit_fill(
                     trade, bar, self._slippage_pct,
-                    sell_signalled=si in sell_signalled, stale_days=self._stale_days,
+                    sell_signalled=slot_index in sell_signalled, stale_days=self._stale_days,
                 )
-                if filled is None and i == len(slots[si].bars) - 1:
+                if filled is None and bar_index == len(slots[slot_index].bars) - 1:
                     filled = apply_slippage(bar.close, -1, self._slippage_pct), "END_OF_DATA"
                 if filled is None:
                     if self._trailing_stop:
@@ -180,59 +188,66 @@ class PortfolioBacktestEngine:
                             trade.current_stop or trade.stop_loss_price, bar.high,
                         )
                     continue
-                self._close(trade, *filled, bar.timestamp)
-                completed[si].append(open_trades.pop(si))
-                sell_signalled.discard(si)
-                just_exited.add(si)
+                self._record_exit_fill(trade, *filled, bar.timestamp)
+                completed[slot_index].append(open_trades.pop(slot_index))
+                sell_signalled.discard(slot_index)
+                just_exited.add(slot_index)
                 cumulative_pnl += trade.pnl  # type: ignore[operator]
-                closed_pnl[si] += trade.pnl  # type: ignore[operator]
+                closed_pnl[slot_index] += trade.pnl  # type: ignore[operator]
 
             balance = account_balance + cumulative_pnl if self._compound else account_balance
 
-            for si, i in due:
-                if si in just_exited:
+            for slot_index, bar_index in bars_today:
+                if slot_index in just_exited:
                     continue
-                slot = slots[si]
-                bar = slot.bars[i]
+                slot = slots[slot_index]
+                bar = slot.bars[bar_index]
                 if trade_from is not None and bar.timestamp < trade_from:
                     continue
                 signal = await slot.strategy.generate_signal(MarketData(
                     symbol=slot.symbol,
                     current_price=bar.close,
-                    bars=slot.bars[: i + 1],
+                    bars=slot.bars[: bar_index + 1],
                     timestamp=bar.timestamp,
-                    extra_bars=visible_extra_bars(slot.extra_bars, extra_times[si], bar.timestamp),
-                    open_position=si in open_trades,
+                    extra_bars=visible_extra_bars(
+                        slot.extra_bars, extra_times[slot_index], bar.timestamp
+                    ),
+                    open_position=slot_index in open_trades,
                 ))
-                if si in open_trades:
+                if slot_index in open_trades:
                     if signal.action == "SELL":
-                        sell_signalled.add(si)
+                        sell_signalled.add(slot_index)
                     continue
                 if signal.action != "BUY" or balance <= 0:
                     continue
-                sig_generated[si] += 1
-                if i + 1 >= len(slot.bars):
+                buy_signal_counts[slot_index] += 1
+                if bar_index + 1 >= len(slot.bars):
                     continue
-                opened = await self._try_open(slot, i, signal, balance, list(open_trades.values()))
+                opened = await self._try_open(
+                    slot, bar_index, signal, balance, list(open_trades.values())
+                )
                 if isinstance(opened, str):
-                    rejected[si][opened] += 1
+                    rejected[slot_index][opened] += 1
                 else:
-                    open_trades[si] = opened
+                    open_trades[slot_index] = opened
 
-            for si, index in enumerate(indexes):
+            # Carry the last close forward when a symbol has no bar on the shared calendar.
+            for slot_index, index in enumerate(bar_indices_by_slot):
                 if now in index:
-                    last_close[si] = slots[si].bars[index[now]].close
+                    last_close[slot_index] = slots[slot_index].bars[index[now]].close
             if sample_from is None or now < sample_from:
                 continue
-            values = list(closed_pnl)
-            for si, trade in open_trades.items():
-                if trade.entry_time <= now:  # approved today, filled tomorrow: not held yet
-                    values[si] += (
-                        (last_close[si] - trade.entry_price) * trade.quantity - trade.commission_paid
+            marked_pnl_by_slot = list(closed_pnl)
+            for slot_index, trade in open_trades.items():
+                # An approved BUY reserves funds now and starts earning P&L at its fill.
+                if trade.entry_time <= now:
+                    marked_pnl_by_slot[slot_index] += (
+                        (last_close[slot_index] - trade.entry_price) * trade.quantity
+                        - trade.commission_paid
                     )
-            for si, value in enumerate(values):
-                daily_pnl[si].append(value)
-            equity_curve.append((now, sum(values, Decimal("0"))))
+            for slot_index, value in enumerate(marked_pnl_by_slot):
+                daily_pnl[slot_index].append(value)
+            equity_curve.append((now, sum(marked_pnl_by_slot, Decimal("0"))))
 
         # With trade_from, results cover only the window, not the warm-up before it.
         windows = [
@@ -245,15 +260,15 @@ class PortfolioBacktestEngine:
                 strategy_type=slot.strategy_type,
                 strategy_config=slot.strategy_config,
                 account_balance=account_balance,
-                start_time=(windows[si] or slot.bars)[0].timestamp,
+                start_time=(windows[slot_index] or slot.bars)[0].timestamp,
                 end_time=slot.bars[-1].timestamp,
-                trades=completed[si],
+                trades=completed[slot_index],
                 metrics=self._metrics(
-                    completed[si], account_balance, len(windows[si]), sig_generated[si],
-                    rejected[si], daily_pnl[si],
+                    completed[slot_index], account_balance, len(windows[slot_index]),
+                    buy_signal_counts[slot_index], rejected[slot_index], daily_pnl[slot_index],
                 ),
             )
-            for si, slot in enumerate(slots)
+            for slot_index, slot in enumerate(slots)
         ]
 
         return PortfolioBacktestResult(
@@ -266,7 +281,7 @@ class PortfolioBacktestEngine:
                 [t for trades in completed for t in trades],
                 account_balance,
                 sum(len(w) for w in windows),
-                sum(sig_generated),
+                sum(buy_signal_counts),
                 sum(rejected, Counter()),
                 [value for _, value in equity_curve],
             ),
@@ -275,14 +290,14 @@ class PortfolioBacktestEngine:
     async def _try_open(
         self,
         slot: PortfolioSlot,
-        i: int,
+        signal_bar_index: int,
         signal: Signal,
         balance: Decimal,
         held: list[SimulatedTrade],
     ) -> SimulatedTrade | str:
         """Size and authorize a BUY filling at the next open: the new trade or a rejection code."""
         # Gates run on the intended (pre-slippage) price, as live does; only the fill and PnL slip.
-        fill_bar = slot.bars[i + 1]
+        fill_bar = slot.bars[signal_bar_index + 1]
         price = fill_bar.open
         stop = signal.stop_loss_price or (price * Decimal("0.97")).quantize(Decimal("0.01"))
         quantity = self._risk.fit_quantity(
@@ -313,11 +328,13 @@ class PortfolioBacktestEngine:
             )
         except RiskRejectionError as exc:
             return exc.reason.split(":", 1)[0]
-        values = [t.quantity * t.entry_price for t in held]
-        if refusal := holdings_refusal(quantity * price, balance, values, self._risk.growth):
+        held_position_values = [trade.quantity * trade.entry_price for trade in held]
+        if refusal := holdings_refusal(
+            quantity * price, balance, held_position_values, self._risk.growth
+        ):
             return refusal[0]
         fee = leg_commission(self._cost_model, self._commission_per_trade, quantity, price)
-        if quantity * price + fee > balance - sum(values, Decimal("0")):
+        if quantity * price + fee > balance - sum(held_position_values, Decimal("0")):
             return "INSUFFICIENT_SETTLED_CASH"
 
         fill_price = apply_slippage(price, 1, self._slippage_pct)
@@ -330,14 +347,16 @@ class PortfolioBacktestEngine:
             take_profit_price=validation.take_profit_price,
             quantity=quantity,
             risk_amount=Decimal(str(quantity)) * (fill_price - stop),
-            entry_bar_index=i + 1,
+            entry_bar_index=signal_bar_index + 1,
             entry_time=fill_bar.timestamp,
             commission_paid=leg_commission(
                 self._cost_model, self._commission_per_trade, quantity, fill_price
             ),  # entry leg
         )
 
-    def _close(self, trade: SimulatedTrade, price: Decimal, reason: str, when: datetime) -> None:
+    def _record_exit_fill(
+        self, trade: SimulatedTrade, price: Decimal, reason: str, when: datetime
+    ) -> None:
         trade.exit_price, trade.exit_reason, trade.exit_time = price, reason, when
         trade.commission_paid += leg_commission(
             self._cost_model, self._commission_per_trade, trade.quantity, price
