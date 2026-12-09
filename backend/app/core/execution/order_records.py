@@ -79,14 +79,14 @@ class OrderRecordsMixin:
             self._reject_entry(request, "ACCOUNT_FACT_MISSING", f"IBKR did not report {label}")
         # IBKR refreshes account values about every 3 minutes, so reserve orders it may not have counted yet.
         # The paper ledger counts fills at once, so it only needs the unfilled orders reserved.
-        cutoff = datetime.now(UTC) - timedelta(minutes=5)
-        lagging = self._paper_ledger is None
+        recent_fill_cutoff = datetime.now(UTC) - timedelta(minutes=5)
+        reserve_recent_fills = self._paper_ledger is None
         reserved = sum(
             (
                 (t.filled_quantity or t.quantity) * (t.entry_fill_price or t.entry_price)
                 for t in active_trades
                 if t.status in (TradeStatus.PENDING, TradeStatus.SUBMITTED)
-                or (lagging and t.executed_at >= cutoff)
+                or (reserve_recent_fills and t.executed_at >= recent_fill_cutoff)
             ),
             Decimal("0"),
         )

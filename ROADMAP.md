@@ -602,6 +602,14 @@ The strategy families below (dividend, momentum, rocket, covered calls, puts, ir
 - **Second broker (Alpaca, Tradier):** new `BaseBroker` implementation and mapper, per-broker paper-mode guard.
 - **Run more than one backend copy (scaling):** decide whether pause and "Stop all buying" stay settable from any copy or only from the leader; make the circuit-breaker reset and strategy kill routes (`api/v1/risk.py`) apply to the leader's breaker, not only the copy that handles the request; then revisit the one-replica rule.
 
+### Paper-validation review findings
+
+From the December 8, 2026 design review of the paper-validation merge (`5b8fe59`).
+
+- [ ] **Account for partial exits in the paper ledger.** After one share of a two-share position sold, the fill journal showed one share remaining while the ledger still valued both. Verify that the ledger marks only the remaining share, credits the partial sale proceeds to settled cash on the next trading day, and counts each fill once when the position closes. [Paper ledger](backend/app/core/risk/paper_ledger.py) · [Fill quantities](backend/app/core/execution/order_fills.py)
+- [ ] **Count each strategy’s eligible sample days in portfolio backtests.** On the same 60 daily bars, a strategy with a 50-bar warm-up reported 11 sample days alone and 59 alongside a strategy with a two-bar warm-up. The extra days can satisfy the Sharpe ratio’s minimum-days check too early. Verify that the 50-bar strategy reports 11 days in both runs and that the combined portfolio curve still spans the shared calendar. [Portfolio engine](backend/app/core/backtesting/portfolio_engine.py) · [Backtest metrics](backend/app/core/backtesting/metrics.py)
+- [ ] **Show the minus sign on backtest dollar losses.** Both Total Return cards rendered a $12 loss as red `$12.00`, leaving color as the only indication of the loss. Render a losing trade in each view and verify that both the total and the corresponding dollar P&L row display `-$12.00`. [Single-strategy results](frontend/src/components/backtesting/BacktestResults.tsx) · [Portfolio results](frontend/src/components/backtesting/PortfolioResults.tsx)
+
 ### Dividend investing strategy
 
 Build a long-term dividend-income strategy with gradual purchases and optional dividend reinvestment for compounding. Hold through price declines rather than selling on ordinary trading signals; exit individual companies when a dividend cut or omission is confirmed. These are proposed strategy rules to research and validate, not assumptions of guaranteed returns.

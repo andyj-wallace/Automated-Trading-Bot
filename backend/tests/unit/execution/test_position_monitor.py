@@ -19,7 +19,7 @@ from app.core.execution.position_monitor import PositionMonitor, _TrackedTrade
 def _monitor(**kwargs) -> PositionMonitor:
     kwargs.setdefault("is_market_open", lambda: True)
     kwargs.setdefault("order_manager", AsyncMock())
-    return PositionMonitor(cache=AsyncMock(), session_factory=AsyncMock(), **kwargs)
+    return PositionMonitor(cache=AsyncMock(), session_factory=lambda: AsyncMock(), **kwargs)
 
 
 @pytest.fixture
